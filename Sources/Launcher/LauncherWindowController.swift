@@ -23,7 +23,7 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
     /// Pending delayed release of the decoded-icon memory cache — see
     /// `scheduleIconCacheEviction()`. Cancelled whenever the launcher reopens.
     private var iconEvictionTask: Task<Void, Never>?
-    private static let iconEvictionDelayNanoseconds: UInt64 = 60_000_000_000
+    private static let iconEvictionDelayNanoseconds: UInt64 = 600_000_000_000
     private let menuBarVisibility = SystemMenuBarVisibility()
     private var hasAttemptedLegacyImport = false
     private var latestRecords: [ApplicationRecord] = []
@@ -565,16 +565,10 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
         scheduleIconCacheEviction()
     }
 
-    /// Releases the decoded-icon memory cache once the launcher has stayed
-    /// hidden for a while. `IconCache` bounds itself at 192 entries, which its
-    /// own comment puts at roughly 48 MiB of 2x RGBA pixels, and nothing ever
-    /// called `evictMemoryCache()` — so a resident menu-bar app that the user
-    /// opens once keeps that memory for the rest of the session, and
-    /// `prefetchAdjacentPageIcons` keeps refilling it. Eviction is delayed
-    /// rather than immediate because reopening within a few seconds is the
-    /// common case and should stay instant; the disk cache also survives, so
-    /// even a post-eviction reopen re-decodes rather than re-renders from
-    /// scratch.
+    /// Releases the decoded-icon and wallpaper caches once the launcher has
+    /// stayed hidden for a while. The window and its views are kept: rebuilding
+    /// them made the next open take 330-450 ms instead of 40-70 ms, to save
+    /// about 15 MB.
     private func scheduleIconCacheEviction() {
         iconEvictionTask?.cancel()
         iconEvictionTask = Task { @MainActor [weak self] in
@@ -586,13 +580,7 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
             guard let self, !Task.isCancelled else { return }
             self.iconCache.evictMemoryCache()
             WallpaperImageCache.evictAll()
-            self.window?.contentViewController = nil
-            self.window?.delegate = nil
-            self.window = nil
-            self.viewController = nil
-            self.rootContentView = nil
-            self.backgroundView = nil
-            DiagnosticsLog.launcher.info("hidden launcher UI and image caches released after idle")
+            DiagnosticsLog.launcher.info("icon and wallpaper memory caches evicted after idle")
             self.iconEvictionTask = nil
         }
     }
