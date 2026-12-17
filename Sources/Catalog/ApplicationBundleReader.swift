@@ -150,16 +150,23 @@ enum ApplicationBundleReader {
         sourceID: String,
         knownSignatures: [String: KnownSignature] = [:]
     ) -> ApplicationRecord? {
-        guard let bundle = Bundle(url: bundleURL),
-              let bundleIdentifier = bundle.bundleIdentifier else { return nil }
+        // Not `Bundle(url:)`: it keeps its first answer for a path until this process
+        // quits, so an app first seen half copied stayed missing until a relaunch.
+        guard let info = CFBundleCopyInfoDictionaryForURL(bundleURL as CFURL) as? [String: Any], !info.isEmpty else { return nil }
+        let executableURL = executableURL(of: bundleURL, info: info)
+        let canLaunch = executableURL.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false
 
-        let info = bundle.infoDictionary ?? [:]
-        let localizedInfo = bundle.localizedInfoDictionary ?? [:]
+        // macOS opens an app that has no identifier (game shortcuts often have none).
+        // The slash keeps the stand-in from ever naming a data folder to remove.
+        guard let bundleIdentifier = (info["CFBundleIdentifier"] as? String)
+            ?? (canLaunch ? "/\(bundleURL.lastPathComponent)" : nil) else { return nil }
+        let localizedInfo = localizedInfo(of: bundleURL)
 
         let originalDisplayName = (info["CFBundleDisplayName"] as? String)
             ?? (info["CFBundleName"] as? String)
             ?? bundleURL.deletingPathExtension().lastPathComponent
-        let displayName = (localizedInfo["CFBundleDisplayName"] as? String)
+        let displayName = (localizedInfo["CFBundleDisplayName-macos"] as? String)
+            ?? (localizedInfo["CFBundleDisplayName"] as? String)
             ?? (localizedInfo["CFBundleName"] as? String)
             ?? originalDisplayName
 
@@ -169,17 +176,17 @@ enum ApplicationBundleReader {
         // The icon is drawn from files inside the bundle, and rewriting one of them
         // does not move the bundle folder's own modification time, so the time of
         // Info.plist is part of the icon's cache key too.
-        let infoModDate = (try? bundleURL.appendingPathComponent("Contents/Info.plist")
-            .resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? modDate
+        // So is the time of Resources, or an icon drawn before the copy finished stays.
+        let iconDates = ["Contents/Info.plist", "Contents/Resources"].map { path in
+            (try? bundleURL.appendingPathComponent(path)
+                .resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date(timeIntervalSince1970: 0)
+        }
 
         let known = knownSignatures[signatureCacheKey(for: bundleURL)]
         let teamIdentifier = known?.modificationDate == modDate
             ? known?.teamIdentifier
             : CodeSigningInspector.teamIdentifier(for: bundleURL)
         let id = StableAppID(bundleURL: bundleURL, bundleIdentifier: bundleIdentifier, teamIdentifier: teamIdentifier)
-
-        let executableURL = bundle.executableURL
-        let canLaunch = executableURL.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false
 
         // LSUIElement marks a menu-bar/agent app, not necessarily an app that
         // should be dropped from the catalog. Keep it separate from the
@@ -206,11 +213,32 @@ enum ApplicationBundleReader {
             // The identifier alone is shared by every copy of an app, and so was
             // the picture — two copies with the same modification second drew
             // each other's icon. The path-derived part tells them apart.
-            iconCacheKey: "\(bundleIdentifier)-\(Int(modDate.timeIntervalSince1970))-\(Int(infoModDate.timeIntervalSince1970))-\(id.value.prefix(12))",
+            iconCacheKey: "\(bundleIdentifier)-\(Int(modDate.timeIntervalSince1970))-\(Int(iconDates[0].timeIntervalSince1970))-\(Int(iconDates[1].timeIntervalSince1970))-\(id.value.prefix(12))",
             canLaunch: canLaunch,
             canOpenNewInstance: canOpenNewInstance,
             lastSeenModificationDate: modDate
         )
+    }
+
+    private static func executableURL(of bundleURL: URL, info: [String: Any]) -> URL? {
+        let name = info["CFBundleExecutable"] as? String ?? bundleURL.deletingPathExtension().lastPathComponent
+        // An iPhone app keeps its files behind the WrappedBundle link.
+        return ["Contents/MacOS", "WrappedBundle"]
+            .map { bundleURL.appendingPathComponent($0).appendingPathComponent(name) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    private static func localizedInfo(of bundleURL: URL) -> [String: Any] {
+        let languages = CFBundleCopyLocalizationsForURL(bundleURL as CFURL) as? [String] ?? []
+        for folder in ["Contents/Resources", "WrappedBundle"] {
+            let resources = bundleURL.appendingPathComponent(folder)
+            let table = NSDictionary(contentsOf: resources.appendingPathComponent("InfoPlist.loctable"))
+            for language in Bundle.preferredLocalizations(from: languages) {
+                let strings = resources.appendingPathComponent("\(language).lproj/InfoPlist.strings")
+                if let info = (NSDictionary(contentsOf: strings) ?? table?[language]) as? [String: Any] { return info }
+            }
+        }
+        return [:]
     }
 
     /// Matches how `StableAppID` normalizes a bundle path, so a record read

@@ -59,6 +59,47 @@ private func makeFixtureApp(
     #expect(record.canOpenNewInstance == true)
 }
 
+/// `Bundle` keeps its first answer for a path, so an app looked at while it was
+/// being copied stayed missing until the launcher was opened again.
+@Test func anAppSeenHalfCopiedIsReadOnceTheCopyIsDone() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let app = tempDir.appendingPathComponent("Copying.app")
+    let contents = app.appendingPathComponent("Contents")
+    try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+    #expect(ApplicationBundleReader.record(for: app, sourceID: "s") == nil)
+
+    _ = try makeFixtureApp(named: "Copying", bundleIdentifier: "com.example.copying", in: tempDir)
+    let copied = try #require(ApplicationBundleReader.record(for: app, sourceID: "s"))
+    #expect(copied.bundleIdentifier == "com.example.copying")
+    #expect(copied.canLaunch)
+
+    for language in ["en", "ja"] {
+        let folder = contents.appendingPathComponent("Resources/\(language).lproj")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("\"CFBundleDisplayName\" = \"Localized\";".utf8).write(to: folder.appendingPathComponent("InfoPlist.strings"))
+    }
+    let complete = try #require(ApplicationBundleReader.record(for: app, sourceID: "s"))
+    #expect(complete.displayName == "Localized")
+    #expect(complete.iconCacheKey != copied.iconCacheKey, "an icon drawn before Resources arrived must not stay")
+}
+
+/// Game shortcuts often carry no identifier, and macOS opens them all the same.
+@Test func anAppWithoutAnIdentifierIsListedWhenItCanRun() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let app = try makeFixtureApp(named: "Game", bundleIdentifier: "unused", in: tempDir)
+    let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Game"], format: .xml, options: 0)
+    try plist.write(to: app.appendingPathComponent("Contents/Info.plist"))
+
+    let record = try #require(ApplicationBundleReader.record(for: app, sourceID: "s"))
+    #expect(record.displayName == "Game")
+    #expect(!BundleIdentifier.isSafeFileName(record.bundleIdentifier), "it must not name a data folder to remove")
+
+    try FileManager.default.removeItem(at: app.appendingPathComponent("Contents/MacOS/Game"))
+    #expect(ApplicationBundleReader.record(for: app, sourceID: "s") == nil)
+}
+
 @Test func recursiveScanSkipsHiddenAndNestedApps() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

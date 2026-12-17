@@ -336,6 +336,41 @@ private func ids(_ scanner: ApplicationScanner) async -> Set<StableAppID> {
     #expect(Set(ApplicationSource.standardSources.map(\.id)).count == ApplicationSource.standardSources.count)
 }
 
+/// /Applications holds only a hidden link to Safari.
+@Test func theStandardSourcesFindSafari() async {
+    var found: Set<String> = []
+    for source in ApplicationSource.standardSources where source.id.hasPrefix("system") {
+        found.formUnion(await ApplicationBundleReader.scan(source: source).map(\.bundleIdentifier))
+    }
+    #expect(found.contains("com.apple.Safari"))
+}
+
+@Test func anAppCopiedInStepsAppearsWhenItIsComplete() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let contents = root.appendingPathComponent("Slow.app/Contents", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scanner = ApplicationScanner(sources: [ApplicationSource(id: "apps", rootURL: root, recursive: true, priority: 0)])
+    _ = await scanner.performFullScan()
+    await scanner.startWatching()
+    try await Task.sleep(for: .seconds(1))
+    try FileManager.default.createDirectory(at: contents.appendingPathComponent("Resources"), withIntermediateDirectories: true)
+    for index in 0..<500 {
+        try Data().write(to: contents.appendingPathComponent("Resources/\(index)"))
+    }
+    try await Task.sleep(for: .seconds(1))
+    #expect(await scanner.currentSnapshot().records.isEmpty)
+    let plist: [String: Any] = ["CFBundleIdentifier": "example.slow", "CFBundleName": "Slow", "CFBundlePackageType": "APPL"]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: contents.appendingPathComponent("Info.plist"))
+    for _ in 0..<80 {
+        if await !scanner.currentSnapshot().records.isEmpty { break }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(await scanner.currentSnapshot().records.map(\.bundleIdentifier) == ["example.slow"])
+    await scanner.stopWatching()
+}
+
 /// Replacing the sources scans first and used to start watching only afterwards,
 /// so an app that appeared in a source the scan had already read was in neither.
 @Test func anAppAddedWhileTheSourcesAreBeingReplacedIsStillPickedUp() async throws {

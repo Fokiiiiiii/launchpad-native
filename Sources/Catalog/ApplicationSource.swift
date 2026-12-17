@@ -54,6 +54,13 @@ public struct ApplicationSource: Hashable, Sendable {
             recursive: false,
             priority: 1
         ),
+        // Safari lives here; what /Applications holds is a hidden link to it.
+        ApplicationSource(
+            id: "system-cryptex",
+            rootURL: URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications"),
+            recursive: false,
+            priority: 2
+        ),
         ApplicationSource(id: "applications", rootURL: URL(fileURLWithPath: "/Applications"), recursive: true, priority: 10),
         ApplicationSource(
             id: "user",

@@ -285,7 +285,14 @@ public actor ApplicationScanner {
     }
 
     private func handleChanges(_ changedPaths: [String]) {
-        pendingChangedPaths.formUnion(changedPaths)
+        // Copying one app reports thousands of files, and each was compared with every
+        // known app: 2,000 files took 9 seconds. The app they are in says the same.
+        let roots = sources.map { $0.rootURL.resolvingSymlinksInPath().path }
+        for path in changedPaths {
+            guard let end = path.range(of: ".app/")?.upperBound else { pendingChangedPaths.insert(path); continue }
+            let isSourceInside = roots.contains { ($0 + "/").hasPrefix(path[..<end]) }
+            pendingChangedPaths.insert(isSourceInside ? path : String(path[..<end].dropLast()))
+        }
         schedulePendingChangesIfNeeded()
     }
 

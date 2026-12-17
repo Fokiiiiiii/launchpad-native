@@ -118,7 +118,11 @@ public enum RemovalExecutor {
         bundleIdentifier: String,
         timeout: TimeInterval = 5
     ) async -> TerminationResult {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+        // An app without an identifier of its own can only be found among all of them.
+        let candidates = bundleIdentifier.hasPrefix("/")
+            ? NSWorkspace.shared.runningApplications
+            : NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+        let running = candidates
             .filter { isSameBundle($0.bundleURL, bundleURL) }
         guard !running.isEmpty else { return .notRunning }
         for app in running { _ = app.terminate() }
