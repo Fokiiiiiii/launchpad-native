@@ -1,50 +1,40 @@
 import ApplicationServices
-import AppKit
 import CoreGraphics
 import Diagnostics
 import Foundation
 
-/// Filters the selected Launchpad gesture at the system event boundary.
+/// Keeps the system's own Launchpad pinch from acting while this app handles it.
 ///
-/// MultitouchSupport remains the passive source used by the recognizer.  The
-/// event tap is the small, native arbitration layer: it removes the selected
-/// 4- or 5-finger Launchpad gesture from the system stream.
+/// MultitouchSupport remains the passive source used by the recognizer. This
+/// tap only sees the gestures the Dock consumes, and of those it removes the
+/// pinches, whole: every phase of every pinch. It used to start removing once
+/// the selected number of fingers was down, so the Dock could see a pinch begin
+/// and never end, which would leave the native Apps view half open.
 ///
-/// Every gesture on the system passes through this tap, so it runs on
-/// `EventTapThread` rather than the main run loop, where the main thread
-/// being busy held every gesture up with it.
+/// It also used to watch event type 29, sent for every touch on the trackpad,
+/// which put this process in the path of ordinary pointer movement.
+///
+/// It runs on `EventTapThread` rather than the main run loop, where the main
+/// thread being busy held Mission Control and Spaces swipes up with it.
 public final class GestureEventTapCoordinator {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var current: GestureEventTapCoordinator?
     private static let permissionPromptKey = "gestureEventTapPermissionPrompted.v1"
 
-    struct ContactState {
-        private(set) var deviceID: Int32?
-        private var lastFrameTime: TimeInterval = 0
-        private static let staleAfter: TimeInterval = 1
+    /// The gestures meant for the Dock: Spaces, Mission Control, Launchpad, Show
+    /// Desktop. Undocumented, as is the field saying which way the fingers move
+    /// (`IOHIDGestureMotion`): 1 sideways, 2 up or down, 3 in or out. Real events
+    /// carry the field on macOS 27.0.1.
+    private static let dockGestureType: UInt32 = 30
+    private static let motionField = CGEventField(rawValue: 123)!
+    private static let pinchMotion: Int64 = 3
 
-        mutating func record(deviceID: Int32, count: Int, valid: Bool, selected: Int, now: TimeInterval) {
-            if now - lastFrameTime > Self.staleAfter { self.deviceID = nil }
-            if self.deviceID == deviceID {
-                if count == 0 { self.deviceID = nil } else { lastFrameTime = now }
-            } else if self.deviceID == nil && valid && count == selected {
-                self.deviceID = deviceID
-                lastFrameTime = now
-            }
-        }
-
-        func shouldSuppress(eventType: UInt32, eventTouchCount: Int, selected: Int, now: TimeInterval) -> Bool {
-            let active = deviceID != nil && now >= lastFrameTime && now - lastFrameTime <= Self.staleAfter
-            if eventType == 29 { return eventTouchCount == selected || (eventTouchCount == 0 && active) }
-            return eventType == 30 && active
-        }
+    static func isNativePinch(type: CGEventType, event: CGEvent) -> Bool {
+        type.rawValue == dockGestureType && event.getIntegerValueField(motionField) == pinchMotion
     }
-
-    private var contacts = ContactState()
 
     /// Guards what the callback reads on the tap thread.
     private let stateLock = NSLock()
-    private var selectedFingerCount = 4
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
 
@@ -53,8 +43,7 @@ public final class GestureEventTapCoordinator {
     public init() {}
 
     @discardableResult
-    public func start(fingerCount: Int) -> Bool {
-        let selected = fingerCount == 5 ? 5 : 4
+    public func start() -> Bool {
         stop()
 
         let accessibilityTrusted = AXIsProcessTrusted()
@@ -76,16 +65,6 @@ public final class GestureEventTapCoordinator {
             return false
         }
 
-        stateLock.lock()
-        selectedFingerCount = selected
-        contacts = ContactState()
-        stateLock.unlock()
-
-        // NSEvent gesture events are not represented by CGEventType. The
-        // public gesture mask is its documented event-bit value.
-        let gestureEventTypeRawValue: CGEventType.RawValue = 29
-        let magnifyEventTypeRawValue: CGEventType.RawValue = 30
-        let eventMask = (CGEventMask(1) << gestureEventTypeRawValue) | (CGEventMask(1) << magnifyEventTypeRawValue)
         Self.lock.lock()
         Self.current = self
         Self.lock.unlock()
@@ -94,7 +73,7 @@ public final class GestureEventTapCoordinator {
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
-            eventsOfInterest: eventMask,
+            eventsOfInterest: CGEventMask(1) << Self.dockGestureType,
             callback: GestureEventTapCoordinator.eventTapCallback,
             userInfo: nil
         ), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
@@ -110,7 +89,7 @@ public final class GestureEventTapCoordinator {
         EventTapThread.shared.add(source)
         CGEvent.tapEnable(tap: tap, enable: true)
         isActive = true
-        DiagnosticsLog.triggers.info("Gesture event tap enabled for \(selected)-finger Launchpad gestures")
+        DiagnosticsLog.triggers.info("Gesture event tap enabled")
         return true
     }
 
@@ -119,7 +98,6 @@ public final class GestureEventTapCoordinator {
         // Thread-safe CoreFoundation objects, handed to the tap thread below.
         nonisolated(unsafe) let tap = self.tap
         self.tap = nil
-        contacts = ContactState()
         stateLock.unlock()
         nonisolated(unsafe) let source = runLoopSource
         runLoopSource = nil
@@ -146,18 +124,6 @@ public final class GestureEventTapCoordinator {
             Self.current = nil
         }
         Self.lock.unlock()
-    }
-
-    func recordContactFrame(deviceID: Int32, count: Int, valid: Bool) {
-        stateLock.lock()
-        contacts.record(deviceID: deviceID, count: count, valid: valid, selected: selectedFingerCount, now: ProcessInfo.processInfo.systemUptime)
-        stateLock.unlock()
-    }
-
-    private func shouldSuppress(eventType: UInt32, eventTouchCount: Int) -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return contacts.shouldSuppress(eventType: eventType, eventTouchCount: eventTouchCount, selected: selectedFingerCount, now: ProcessInfo.processInfo.systemUptime)
     }
 
     private func reenableTap() {
@@ -187,12 +153,8 @@ public final class GestureEventTapCoordinator {
             coordinator.reenableTap()
             DiagnosticsLog.triggers.error("Gesture event tap was disabled by the system; re-enabled it")
             return Unmanaged.passUnretained(event)
-        case let eventType where eventType.rawValue == 29 || eventType.rawValue == 30:
-            let count = eventType.rawValue == 29 ? (NSEvent(cgEvent: event)?.allTouches().count ?? 0) : 0
-            return coordinator.shouldSuppress(eventType: eventType.rawValue, eventTouchCount: count)
-                ? nil : Unmanaged.passUnretained(event)
         default:
-            return Unmanaged.passUnretained(event)
+            return GestureEventTapCoordinator.isNativePinch(type: type, event: event) ? nil : Unmanaged.passUnretained(event)
         }
     }
 }

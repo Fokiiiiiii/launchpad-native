@@ -1,4 +1,5 @@
 import AppKit
+import DesignSystem
 import Localization
 
 /// The modal prompt behind "Rename" — an app's alias or a folder's name.
@@ -17,7 +18,7 @@ enum RenamePrompt {
         alert.accessoryView = field
         alert.addButton(withTitle: L10n.renameConfirmButton)
         alert.addButton(withTitle: L10n.cancelButton)
-        if alert.runModal() == .alertFirstButtonReturn {
+        if alert.runModalInFront() == .alertFirstButtonReturn {
             completion(field.stringValue)
         }
     }

@@ -18,7 +18,7 @@ let package = Package(
         .systemLibrary(name: "CLaunchpadCore", path: "launchpad-core/include"),
         .executableTarget(
             name: "AppHost",
-            dependencies: ["Diagnostics", "Catalog", "Persistence", "Launcher", "Localization", "Triggers", "Settings", "Onboarding", "WhatsNew"],
+            dependencies: ["DesignSystem", "Diagnostics", "Catalog", "Persistence", "Launcher", "Localization", "Triggers", "Settings", "Onboarding", "WhatsNew"],
             path: "Sources/AppHost",
             swiftSettings: [debugHooks]
         ),

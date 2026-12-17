@@ -96,7 +96,7 @@ final class LauncherWindow: NSWindow {
         case "f":
             onFocusSearch?()
             return true
-        case "a" where event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command:
+        case "a" where event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command:
             if let text = firstResponder as? NSText, !text.string.isEmpty {
                 return super.performKeyEquivalent(with: event)
             }

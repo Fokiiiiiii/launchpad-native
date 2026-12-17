@@ -137,3 +137,20 @@ private func plainWindow() -> NSWindow {
     #expect(abs(largeSide / smallSide - 3) < 0.01, "the tile did not scale with the icon")
     #expect(abs(large.cornerRadius / small.cornerRadius - 3) < 0.01)
 }
+
+/// `runModal` resets the level it finds, so this has to be read while the modal
+/// session is running: an alert behind the launcher looks like a freeze.
+@Test @MainActor func modalAlertsStayInFrontOfTheAppsOwnWindows() {
+    _ = NSApplication.shared
+    let alert = NSAlert()
+    nonisolated(unsafe) var level = 0
+    let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+        MainActor.assumeIsolated {
+            level = alert.window.level.rawValue
+            NSApp.abortModal()
+        }
+    }
+    RunLoop.main.add(timer, forMode: .modalPanel)
+    alert.runModalInFront()
+    #expect(level > Int(CGWindowLevelForKey(.dockWindow)) + 1)
+}

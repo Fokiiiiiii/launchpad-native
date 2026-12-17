@@ -125,6 +125,35 @@ public enum PanelCorner {
     public static let macOS27WindowRadius: CGFloat = 16
 }
 
+/// `runModal` puts its window at the modal-panel level (8) whatever it was set
+/// to before, which is behind the app's own windows: the launcher with the Dock
+/// hidden, Settings and the other panels sit one above the Dock (21). The app
+/// then looked frozen, waiting on a dialog nobody could see. Once the modal
+/// session has begun the level can be raised, and stays.
+@MainActor
+private func raiseOnceModal(_ window: NSWindow) {
+    RunLoop.main.perform(inModes: [.modalPanel]) {
+        MainActor.assumeIsolated {
+            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 2)
+        }
+    }
+}
+
+extension NSAlert {
+    @discardableResult
+    public func runModalInFront() -> NSApplication.ModalResponse {
+        raiseOnceModal(window)
+        return runModal()
+    }
+}
+
+extension NSSavePanel {
+    public func runModalInFront() -> NSApplication.ModalResponse {
+        raiseOnceModal(self)
+        return runModal()
+    }
+}
+
 /// Places a panel in the middle of the screen the launcher is on, falling
 /// back to AppKit's own centering when there is no screen to aim at.
 @MainActor

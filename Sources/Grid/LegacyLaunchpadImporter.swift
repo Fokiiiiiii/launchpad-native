@@ -114,6 +114,7 @@ enum ApplicationUsageReader {
             throw ReadError.unavailable
         }
         defer { sqlite3_close(database) }
+        sqlite3_busy_timeout(database, 500) // the system writes to this file
         var statement: OpaquePointer?
         let query = "SELECT ZVALUESTRING, COUNT(*) FROM ZOBJECT WHERE ZSTREAMNAME = '/app/usage' AND ZVALUESTRING IS NOT NULL GROUP BY ZVALUESTRING"
         guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK,
@@ -126,6 +127,8 @@ enum ApplicationUsageReader {
                 guard let value = sqlite3_column_text(statement, 0) else { throw ReadError.invalidData }
                 result[String(cString: value)] = sqlite3_column_int64(statement, 1)
             case SQLITE_DONE:
+                // An empty history would "sort" nothing and still cost the undo history.
+                guard !result.isEmpty else { throw ReadError.unavailable }
                 return result
             default:
                 throw ReadError.invalidData

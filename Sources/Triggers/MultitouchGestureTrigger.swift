@@ -115,7 +115,6 @@ public final class MultitouchGestureTrigger {
     /// Spread (fingers opening) — real Launchpad semantics: closes.
     private let onSpreadOpen: () -> Void
     nonisolated(unsafe) private let gestureEventTap = GestureEventTapCoordinator()
-    private var selectedFingerCount: Int
     public private(set) var isActive = false
     public private(set) var isEventArbitrationActive = false
 
@@ -144,7 +143,6 @@ public final class MultitouchGestureTrigger {
         self.onPinchClose = onPinchClose
         self.onSpreadOpen = onSpreadOpen
         let selected = requiredContactCount == 5 ? 5 : 4
-        self.selectedFingerCount = selected
         self.recognizer = PinchGestureRecognizer(
             closingRatio: sensitivity,
             requiredContactCount: requiredContactCount,
@@ -158,7 +156,6 @@ public final class MultitouchGestureTrigger {
     public func updateRequiredContactCount(_ count: Int) {
         let selected = count == 5 ? 5 : 4
         lock.lock()
-        selectedFingerCount = selected
         deviceRouter.updateAcceptedContactCounts([selected])
         recognizer.updateAcceptedContactCounts([selected])
         lock.unlock()
@@ -268,7 +265,7 @@ public final class MultitouchGestureTrigger {
         deviceHandles = startedDevices
         attachedDeviceIDs = Self.deviceIdentifiers(of: startedDevices, framework: handle)
         isActive = !deviceHandles.isEmpty
-        isEventArbitrationActive = gestureEventTap.start(fingerCount: selectedFingerCount)
+        isEventArbitrationActive = gestureEventTap.start()
         if !isEventArbitrationActive {
             // Keep the raw listener alive as a fallback. The coordinator has
             // already applied the selected CFPreferences suppression, so the
@@ -390,7 +387,6 @@ public final class MultitouchGestureTrigger {
     /// when a gesture actually fires.
     nonisolated private func handleFrame(deviceID: Int32, samples: [TouchSample]) {
         let uniqueIDs = Self.hasUniqueIDs(samples)
-        gestureEventTap.recordContactFrame(deviceID: deviceID, count: samples.count, valid: uniqueIDs)
         lock.lock()
         guard deviceRouter.accepts(
             deviceID: deviceID,

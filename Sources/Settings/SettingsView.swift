@@ -156,7 +156,7 @@ public struct SettingsView: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.message = L10n.chooseFolderPanelMessage
-        if panel.runModal() == .OK, let url = panel.url {
+        if panel.runModalInFront() == .OK, let url = panel.url {
             viewModel.addCustomSource(path: url.path)
         }
     }

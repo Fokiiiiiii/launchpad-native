@@ -1753,6 +1753,28 @@ private final class WheelRecordingScrollView: NSScrollView {
     #expect(model.gridSettings.sortMode == .name)
 }
 
+/// The scrolling view shows no page edges, so an order that started again on
+/// every page looked unsorted there.
+@Test @MainActor func sortingRunsAcrossPagesOnlyInTheScrollingView() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = LayoutStore(directory: dir)
+    let apps = ["D", "B", "C", "A"].map { record($0, id: $0) }
+    let items = apps.map { LayoutItem.app($0.id.asPersistenceIdentifier) }
+    var document = LayoutDocument.empty
+    document.pages = [[items[0]], [items[1], items[2], items[3]]]
+    try await store.save(document)
+    let model = GridModel(layoutStore: store)
+    await model.loadDocument()
+    model.reconcile(with: apps)
+
+    model.applySortMode(.name)
+    #expect(model.pages == [[items[0]], [items[3], items[1], items[2]]])
+    model.setLayoutMode(.verticalScroll)
+    model.applySortMode(.name)
+    #expect(model.pages == [[items[3]], [items[1], items[2], items[0]]])
+}
+
 @Test @MainActor func sortDirectionReversesOrderAndPersists() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1784,6 +1806,32 @@ private final class WheelRecordingScrollView: NSScrollView {
     sqlite3_close(db)
     #expect(status == SQLITE_OK)
     #expect(try ApplicationUsageReader.read(from: url) == ["a": 2, "b": 1])
+    var emptied: OpaquePointer?
+    #expect(sqlite3_open(url.path, &emptied) == SQLITE_OK)
+    #expect(sqlite3_exec(emptied, "DELETE FROM ZOBJECT", nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(emptied)
+    #expect(throws: ApplicationUsageReader.ReadError.self, "an empty history is not a sort") { try ApplicationUsageReader.read(from: url) }
+}
+
+@Test @MainActor func returnOpensASingleSelectedItemAndArrowsReplaceASelection() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let model = makeModel(directory: dir)
+    await model.loadDocument()
+    let app = record("A", id: "a")
+    model.reconcile(with: [app])
+    var launched: [StableAppID] = []
+    let controller = GridViewController(model: model, iconCache: IconCache(), onLaunch: { launched.append($0.id) }, onBackgroundClick: {})
+    controller.view.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+    controller.view.layoutSubtreeIfNeeded()
+    #expect(controller.selectAllItems())
+    controller.moveSelection(deltaColumns: 0, deltaRows: 0)
+    #expect(!controller.hasItemSelection)
+    model.setLayoutMode(.verticalScroll)
+    controller.view.layoutSubtreeIfNeeded()
+    #expect(controller.selectAllItems())
+    controller.launchSelection()
+    #expect(launched == [app.id])
 }
 
 @Test @MainActor func usageSortUsesCountsAndPreservesLayoutOnReadError() async throws {
@@ -1821,6 +1869,10 @@ private final class WheelRecordingScrollView: NSScrollView {
     #expect(!restored.gridSettings.sortReversed)
     model.setSortReversed(true)
     #expect(model.pages[0] == [apps[0], apps[2], apps[1]].map { app in .app(app.id.asPersistenceIdentifier) })
+    model.hideApplication(apps[2].id)
+    #expect(model.gridSettings.sortMode == .usage)
+    model.moveItem(fromPage: 0, fromIndex: 0, toPage: 0, toIndex: 1)
+    #expect(model.gridSettings.sortMode == .custom, "the order is applied again at launch and must not undo a move by hand")
 }
 
 @Test @MainActor func folderSortingCanBeDisabledAndRestored() async throws {

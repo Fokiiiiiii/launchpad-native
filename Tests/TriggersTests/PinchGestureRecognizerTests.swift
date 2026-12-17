@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import Triggers
 
@@ -272,37 +273,24 @@ private func pair(spread: Float) -> [TouchSample] {
     #expect(reclaim)
 }
 
-@Test func magnificationIsBlockedOnlyDuringTheSelectedContactSequence() {
-    var state = GestureEventTapCoordinator.ContactState()
-    func blocked(_ event: UInt32, _ touches: Int = 0, _ now: Double = 10) -> Bool {
-        state.shouldSuppress(eventType: event, eventTouchCount: touches, selected: 5, now: now)
+/// The Dock's pinch is removed whole: letting its beginning through and then
+/// dropping its end leaves the Dock waiting, so no phase may differ. Swipes
+/// between Spaces and to Mission Control must never be touched.
+@Test func onlyTheDocksPinchIsKeptFromTheSystem() throws {
+    let event = try #require(CGEvent(source: nil))
+    let motion = try #require(CGEventField(rawValue: 123))
+    let phase = try #require(CGEventField(rawValue: 132))
+    let dock = try #require(CGEventType(rawValue: 30))
+    let touch = try #require(CGEventType(rawValue: 29))
+    event.type = dock // gesture fields are ignored on any other type
+    for phaseValue: Int64 in [1, 2, 4, 8] {
+        event.setIntegerValueField(phase, value: phaseValue)
+        for motionValue: Int64 in 0...3 {
+            event.setIntegerValueField(motion, value: motionValue)
+            #expect(GestureEventTapCoordinator.isNativePinch(type: dock, event: event) == (motionValue == 3))
+            #expect(!GestureEventTapCoordinator.isNativePinch(type: touch, event: event))
+        }
     }
-    state.record(deviceID: 1, count: 4, valid: true, selected: 5, now: 10)
-    #expect(!blocked(30))
-    state.record(deviceID: 1, count: 5, valid: false, selected: 5, now: 10)
-    #expect(!blocked(30))
-    state.record(deviceID: 1, count: 5, valid: true, selected: 5, now: 10)
-    #expect(blocked(30))
-    #expect(!blocked(31))
-    #expect(!blocked(29, 2))
-    #expect(blocked(29, 5))
-    state.record(deviceID: 2, count: 0, valid: true, selected: 5, now: 10.1)
-    #expect(blocked(30, 0, 10.1))
-    state.record(deviceID: 1, count: 4, valid: true, selected: 5, now: 10.2)
-    #expect(blocked(30, 0, 10.2))
-    state.record(deviceID: 1, count: 0, valid: true, selected: 5, now: 10.3)
-    #expect(!blocked(30, 0, 10.3))
-    state.record(deviceID: 1, count: 5, valid: true, selected: 5, now: 11)
-    #expect(!blocked(30, 0, 12.1))
-}
-
-@Test func gestureWithoutTouchCountIsBlockedDuringSelectedContactSequence() {
-    var state = GestureEventTapCoordinator.ContactState()
-    #expect(!state.shouldSuppress(eventType: 29, eventTouchCount: 0, selected: 4, now: 10))
-    state.record(deviceID: 1, count: 4, valid: true, selected: 4, now: 10)
-    #expect(state.shouldSuppress(eventType: 29, eventTouchCount: 0, selected: 4, now: 10))
-    #expect(!state.shouldSuppress(eventType: 29, eventTouchCount: 2, selected: 4, now: 10))
-    #expect(!state.shouldSuppress(eventType: 29, eventTouchCount: 0, selected: 4, now: 12))
 }
 
 /// The multitouch framework can report a frame whose contacts share an

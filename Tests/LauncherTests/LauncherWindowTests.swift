@@ -216,6 +216,9 @@ func searchEmptyStateOnlyParticipatesInAccessibilityWhenVisible() {
     let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)
     #expect(event.map(window.performKeyEquivalent) == true)
     #expect(calls == 1)
+    let capsLocked = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .capsLock], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "A", charactersIgnoringModifiers: "A", isARepeat: false, keyCode: 0)
+    #expect(capsLocked.map(window.performKeyEquivalent) == true)
+    #expect(calls == 2)
 }
 
 @Test @MainActor func launcherWindowStaysOnTheCurrentDesktop() {
@@ -381,4 +384,55 @@ func searchEmptyStateOnlyParticipatesInAccessibilityWhenVisible() {
             #expect(glass?.effectIsInteractive == true, "on macOS 27 the search pill's glass should contain its controls")
         }
     }
+}
+
+@Test @MainActor
+func resettingTheLauncherDropsTheGridMultiSelection() async {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = GridModel(layoutStore: LayoutStore(directory: directory))
+    await model.loadDocument()
+    model.reconcile(with: [record("Alpha", id: "alpha"), record("Beta", id: "beta")])
+    let controller = LauncherViewController(
+        viewModel: LauncherViewModel(),
+        gridModel: model,
+        iconCache: IconCache(cacheDirectory: directory.appendingPathComponent("icons")),
+        onDidLaunch: {},
+        onDidCancel: {},
+        onOpenSettings: {}
+    )
+    controller.loadViewIfNeeded()
+    #expect(controller.selectAllGridItems())
+    #expect(controller.hasGridSelectionForTesting)
+    // Every reopen goes through this.
+    controller.resetSearch()
+    #expect(!controller.hasGridSelectionForTesting)
+}
+
+@Test @MainActor
+func quickMenuKeepsUnavailableItemsDisabled() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let controller = LauncherViewController(
+        viewModel: LauncherViewModel(),
+        gridModel: GridModel(layoutStore: LayoutStore(directory: directory)),
+        iconCache: IconCache(cacheDirectory: directory.appendingPathComponent("icons")),
+        onDidLaunch: {},
+        onDidCancel: {},
+        onOpenSettings: {}
+    )
+    controller.loadViewIfNeeded()
+    let menu = controller.makeQuickMenu()
+    let sortMenu = try #require(menu.items.compactMap(\.submenu).first)
+    // What AppKit runs before showing a menu.
+    menu.update()
+    sortMenu.update()
+
+    func isEnabled(_ action: String, in menu: NSMenu) -> Bool? {
+        menu.items.first { $0.action.map(NSStringFromSelector) == action }?.isEnabled
+    }
+    #expect(isEnabled("selectAllFromMenu", in: menu) == true)
+    #expect(isEnabled("ungroupAllFolders", in: menu) == false)
+    #expect(isEnabled("toggleSortOrder", in: sortMenu) == false)
+    #expect(isEnabled("toggleSortFolders", in: sortMenu) == false)
 }

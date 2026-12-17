@@ -34,6 +34,7 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
         iconCache: iconCache,
         onLaunch: { [weak self] record in self?.launch(record) },
         onBackgroundClick: { [weak self] in self?.dismissForBackgroundClick() },
+        onDismiss: { [weak self] in self?.onDidCancel() },
         onRequestUninstall: { [weak self] record in self?.onRequestUninstall(record) }
     )
 
@@ -332,6 +333,8 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
         // 15s fallback timer would eventually clear it.
         gridViewController.cancelItemDragIfNeeded()
         gridViewController.closeFolderIfOpen()
+        // A selection carried into the next open would be acted on unseen.
+        gridViewController.clearItemSelection()
         // Same reasoning as the drag reset above: a folder left open when the
         // launcher was dismissed must not leave the grid hidden next time.
         gridViewController.setGridContentHidden(false)
@@ -371,7 +374,7 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
         alert.informativeText = L10n.ungroupAllConfirmation
         alert.addButton(withTitle: L10n.okButton)
         alert.addButton(withTitle: L10n.cancelButton)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModalInFront() == .alertFirstButtonReturn else { return }
         gridViewController.cancelItemDragIfNeeded()
         gridViewController.closeFolderIfOpen()
         gridViewController.clearItemSelection()
@@ -382,6 +385,8 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
     /// The controls on the search pill, for checking that clicks still reach
     /// them wherever the glass behind them sits in the hierarchy.
     var searchPillControlsForTesting: [NSView] { [searchField, clearSearchButton, quickMenuButton] }
+
+    var hasGridSelectionForTesting: Bool { gridViewController.hasItemSelection }
 
 #if LAUNCHPAD_DEBUG_HOOKS
     func debugSetSearchQuery(_ query: String) {
@@ -686,7 +691,15 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
     }
 
     @objc private func quickMenuButtonTapped() {
+        if let event = NSApp.currentEvent {
+            NSMenu.popUpContextMenu(makeQuickMenu(), with: event, for: quickMenuButton)
+        }
+    }
+
+    func makeQuickMenu() -> NSMenu {
         let menu = NSMenu()
+        // Auto-enabling would override the isEnabled flags set below.
+        menu.autoenablesItems = false
 
         let pagedItem = NSMenuItem(title: L10n.layoutModePaged, action: #selector(selectPagedLayoutMode), keyEquivalent: "")
         pagedItem.target = self
@@ -700,6 +713,7 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
         menu.addItem(.separator())
         let sortItem = NSMenuItem(title: L10n.sortByLabel, action: nil, keyEquivalent: "")
         let sortSubmenu = NSMenu()
+        sortSubmenu.autoenablesItems = false
         let modes: [(SortMode, String)] = [
             (.custom, L10n.sortModeCustom), (.name, L10n.sortModeName),
             (.dateAdded, L10n.sortModeDateAdded), (.lastUsed, L10n.sortModeLastUsed),
@@ -739,10 +753,7 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
         let settingsItem = NSMenuItem(title: L10n.openSettingsMenuItem, action: #selector(settingsButtonTapped), keyEquivalent: "")
         settingsItem.target = self
         menu.addItem(settingsItem)
-
-        if let event = NSApp.currentEvent {
-            NSMenu.popUpContextMenu(menu, with: event, for: quickMenuButton)
-        }
+        return menu
     }
 
     @objc private func clearSearchButtonTapped() {
@@ -783,7 +794,7 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
             let alert = NSAlert()
             alert.messageText = L10n.usageSortFailed
             alert.informativeText = L10n.usageSortHelp
-            alert.runModal()
+            alert.runModalInFront()
             return false
         }
     }

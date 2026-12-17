@@ -1,5 +1,6 @@
 import AppKit
 import Catalog
+import DesignSystem
 import Diagnostics
 import Localization
 import Persistence
@@ -18,6 +19,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     private static let maxPrefetchIcons = 160
     private let onLaunch: (ApplicationRecord) -> Void
     private let onBackgroundClick: () -> Void
+    private let onDismiss: () -> Void
     private let onRequestUninstall: (ApplicationRecord) -> Void
 
     private let collectionView = GridCollectionView()
@@ -64,12 +66,14 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         iconCache: IconCache,
         onLaunch: @escaping (ApplicationRecord) -> Void,
         onBackgroundClick: @escaping () -> Void,
+        onDismiss: @escaping () -> Void = {},
         onRequestUninstall: @escaping (ApplicationRecord) -> Void = { _ in }
     ) {
         self.model = model
         self.iconCache = iconCache
         self.onLaunch = onLaunch
         self.onBackgroundClick = onBackgroundClick
+        self.onDismiss = onDismiss
         self.onRequestUninstall = onRequestUninstall
         super.init(nibName: nil, bundle: nil)
     }
@@ -494,6 +498,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     private func select(_ indexPath: IndexPath) {
         guard model.pages.indices.contains(currentPage),
               model.pages[currentPage].indices.contains(indexPath.item) else { return }
+        if hasItemSelection { itemDrag.clearGroupSelection() }
         keyboardSelectionActive = true
         let previous = collectionView.selectionIndexPaths
         collectionView.selectionIndexPaths = [indexPath]
@@ -1432,6 +1437,14 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
                 let open = ClosureMenuItem(title: L10n.menuOpen, action: #selector(ClosureMenuItem.invoke), keyEquivalent: "")
                 open.target = open
                 open.actionClosure = { [weak self] in
+                    // Select All is one key press, and opening everything cannot be undone.
+                    if records.count > 10 {
+                        let alert = NSAlert()
+                        alert.messageText = "\(L10n.menuOpen) (\(records.count))"
+                        alert.addButton(withTitle: L10n.okButton)
+                        alert.addButton(withTitle: L10n.cancelButton)
+                        guard alert.runModalInFront() == .alertFirstButtonReturn else { return }
+                    }
                     guard let self, selected.isSubset(of: Set(self.model.pages.flatMap { $0 })) else { return }
                     self.itemDrag.clearGroupSelection()
                     self.verticalGrid.refreshSelection()
@@ -1504,11 +1517,16 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     }
 
 
+    /// Finder can keep the main thread waiting, the first time on a permission
+    /// prompt too, so the launcher is gone (a 0.2 second fade) before it is asked.
     private func showInfo(for record: ApplicationRecord) {
-        guard !FinderInfoAction.show(record.bundleURL) else { return }
-        let alert = NSAlert()
-        alert.messageText = L10n.finderInfoFailed
-        alert.runModal()
+        onDismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard !FinderInfoAction.show(record.bundleURL) else { return }
+            let alert = NSAlert()
+            alert.messageText = L10n.finderInfoFailed
+            alert.runModalInFront()
+        }
     }
 
     private func runningApplications(for record: ApplicationRecord) -> [NSRunningApplication] {
@@ -1526,7 +1544,12 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         if force { alert.informativeText = L10n.forceQuitWarning }
         alert.addButton(withTitle: force ? L10n.menuForceQuit : L10n.menuBarQuitItem)
         alert.addButton(withTitle: L10n.cancelButton)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if force {
+            // Return must not discard unsaved work.
+            alert.buttons[0].keyEquivalent = ""
+            alert.buttons[0].hasDestructiveAction = true
+        }
+        guard alert.runModalInFront() == .alertFirstButtonReturn else { return }
         var failed = false
         for app in active where !app.isTerminated {
             let accepted = force ? app.forceTerminate() : app.terminate()
@@ -1535,7 +1558,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         if failed {
             let error = NSAlert()
             error.messageText = L10n.quitRequestFailed
-            error.runModal()
+            error.runModalInFront()
         }
     }
 
@@ -1590,6 +1613,8 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         collectionView.cancelMarquee()
         itemDrag.cancelItemDragIfNeeded()
     }
+
+    public var hasItemSelection: Bool { !itemDrag.groupSelection.isEmpty }
 
     public func clearItemSelection() {
         clearKeyboardSelection()
@@ -1919,6 +1944,7 @@ final class VerticalGridViewController: NSViewController, NSCollectionViewDataSo
     private var dragGeneration: UInt = 0
     private var dragMonitor: VerticalDragMonitor?
     private var dockFrames: [CGRect] = []
+    private var dockOrientation = "bottom"
     private var lastDockCheck: CFTimeInterval = 0
 
     func cancelDrag() {
@@ -1975,8 +2001,9 @@ final class VerticalGridViewController: NSViewController, NSCollectionViewDataSo
     }
 
     func launchSelection() {
-        guard let keyboardSelection, items.contains(keyboardSelection) else { return }
-        onActivate(keyboardSelection)
+        let selected = getSelection()
+        guard let item = keyboardSelection ?? (selected.count == 1 ? selected.first : nil), items.contains(item) else { return }
+        onActivate(item)
     }
 
     func refreshSelection() {
@@ -2077,10 +2104,10 @@ final class VerticalGridViewController: NSViewController, NSCollectionViewDataSo
         let now = CACurrentMediaTime()
         if now - lastDockCheck >= 0.15 {
             dockFrames = DockSafeArea.visibleDockFrames(on: screen)
+            dockOrientation = UserDefaults(suiteName: "com.apple.dock")?.string(forKey: "orientation") ?? "bottom"
             lastDockCheck = now
         }
-        let orientation = UserDefaults(suiteName: "com.apple.dock")?.string(forKey: "orientation") ?? "bottom"
-        let nearBottom = DockSafeArea.isHiddenBottomDockEdge(point: point, screenFrame: frame, orientation: orientation, canReveal: true)
+        let nearBottom = DockSafeArea.isHiddenBottomDockEdge(point: point, screenFrame: frame, orientation: dockOrientation, canReveal: true)
         guard nearBottom || DockSafeArea.containsDock(point: point, screenFrame: frame, dockFrames: dockFrames) else { return false }
         let all = items
         guard let index = all.firstIndex(of: item), let attributes = collection.layoutAttributesForItem(at: IndexPath(item: index, section: 0)) else { return false }

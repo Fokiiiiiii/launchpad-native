@@ -345,11 +345,20 @@ public final class GridModel {
         try await sortByUsage(from: ApplicationUsageReader.defaultURL)
     }
 
+    /// Brings a usage order up to date. Failing leaves the order as it was saved.
+    public func refreshUsageSort() async {
+        guard gridSettings.sortMode == .usage else { return }
+        do {
+            try await sortByUsage()
+            await save()
+        } catch {
+            DiagnosticsLog.grid.info("Usage order not refreshed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     func sortByUsage(from url: URL) async throws {
         sortRevision &+= 1
         let revision = sortRevision
-        let snapshot = layoutSnapshot
-        let settings = gridSettings
         let counts: [String: Int64]
         do {
             counts = try await Task.detached(priority: .userInitiated) {
@@ -360,7 +369,8 @@ public final class GridModel {
             throw error
         }
         try Task.checkCancellation()
-        guard revision == sortRevision, snapshot == layoutSnapshot, settings == gridSettings else { throw CancellationError() }
+        // The counts say nothing about the layout, so a scan landing meanwhile is no reason to give up.
+        guard revision == sortRevision else { throw CancellationError() }
         usageCountsByBundle = counts
         applySortMode(.usage)
     }
@@ -375,8 +385,17 @@ public final class GridModel {
         let ordered: (LayoutItem, LayoutItem) -> Bool = { lhs, rhs in
             self.gridSettings.sortReversed ? areInIncreasingOrder(rhs, lhs) : areInIncreasingOrder(lhs, rhs)
         }
-        for pageIndex in pages.indices {
-            pages[pageIndex].sort(by: ordered)
+        if layoutMode == .verticalScroll {
+            // That view shows no page edges, so the order has to run across them.
+            var sorted = pages.joined().sorted(by: ordered)[...]
+            pages = pages.map { page in
+                defer { sorted = sorted.dropFirst(page.count) }
+                return Array(sorted.prefix(page.count))
+            }
+        } else {
+            for pageIndex in pages.indices {
+                pages[pageIndex].sort(by: ordered)
+            }
         }
         guard gridSettings.sortFolders else { return }
         for folderID in Array(folders.keys) {
@@ -1167,6 +1186,13 @@ public final class GridModel {
     /// refused drop does not leave a ⌘Z that appears to do nothing.
     private func rememberForUndo(_ before: LayoutSnapshot) {
         guard layoutSnapshot != before else { return }
+        // The usage order is applied again at launch; what was moved by hand must survive that.
+        if gridSettings.sortMode == .usage, document.hiddenApplicationIDs == before.hiddenApplicationIDs,
+           pages != before.pages || folders.mapValues(\.pages) != before.folders.mapValues(\.pages) {
+            sortRevision &+= 1
+            gridSettings.sortMode = .custom
+            document.gridSettings = gridSettings
+        }
         undoStack.append(before)
         if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
     }

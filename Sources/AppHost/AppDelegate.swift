@@ -1,5 +1,6 @@
 import AppKit
 import Catalog
+import DesignSystem
 import Diagnostics
 import Launcher
 import Localization
@@ -132,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.messageText = L10n.layoutSaveFailedTitle
         alert.informativeText = L10n.layoutSaveFailedMessage
         alert.addButton(withTitle: L10n.okButton)
-        alert.runModal()
+        alert.runModalInFront()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -250,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // place. Applying it twice is harmless; the second finds nothing
                 // to change.
                 await MainActor.run { self?.launcherWindowController.updateRecords(snapshot.records) }
+                await self?.launcherWindowController.model.refreshUsageSort()
                 DiagnosticsLog.appHost.info(
                     "Catalog ready: \(snapshot.records.count, privacy: .public) applications"
                 )

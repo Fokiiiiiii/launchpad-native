@@ -162,7 +162,7 @@ extension SettingsView {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "LaunchpadNative-logs-\(formatter.string(from: Date())).zip"
         panel.allowedContentTypes = [.zip]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModalInFront() == .OK, let url = panel.url else { return }
         guard !isExportingDiagnostics else { return }
         isExportingDiagnostics = true
         Task { @MainActor in
@@ -186,7 +186,7 @@ extension SettingsView {
             alert.messageText = L10n.diagnosticsSaveFailed
             alert.informativeText = error.localizedDescription
             alert.addButton(withTitle: L10n.okButton)
-            alert.runModal()
+            alert.runModalInFront()
         }
     }
 }
