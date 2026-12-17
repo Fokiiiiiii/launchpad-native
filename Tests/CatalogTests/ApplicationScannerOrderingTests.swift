@@ -587,10 +587,12 @@ private func ids(_ scanner: ApplicationScanner) async -> Set<StableAppID> {
         if await gate.nextCall() == 1 { await gate.wait() }
         return await ApplicationBundleReader.scanReport(source: source, knownSignatures: known)
     })
-    await scanner.startWatching()
-    defer { Task { await scanner.stopWatching() } }
+    // Watching starts once the scan is held: a late event for the folder made above
+    // could otherwise start a scan of its own first.
     let initial = Task { await scanner.performFullScan() }
     try await untilWaiting(gate)
+    await scanner.startWatching()
+    defer { Task { await scanner.stopWatching() } }
     let contents = apps.appendingPathComponent("New.app/Contents", isDirectory: true)
     try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
     let plist: [String: Any] = ["CFBundleIdentifier": "example.queued", "CFBundleName": "Queued", "CFBundlePackageType": "APPL"]
