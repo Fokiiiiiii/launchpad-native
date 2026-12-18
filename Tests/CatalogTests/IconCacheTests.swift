@@ -153,6 +153,30 @@ private func bitmapIcon() throws -> NSImage {
     #expect(warmed == records.count, "Only \(warmed) of \(records.count) disk icons remained warm")
 }
 
+/// A workspace icon is only drawn when something first shows it, on the main
+/// thread, so each one has to come back drawn and all of them have to reach the disk.
+@Test func everyIconOfABurstIsDrawnAndSaved() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cache = IconCache(cacheDirectory: dir)
+    let records = (0..<40).map { record("Calculator", id: "burst.\($0)") }
+    await withTaskGroup(of: Void.self) { group in
+        for item in records { group.addTask { _ = await cache.icon(for: item) } }
+    }
+    for item in records {
+        let image = try #require(cache.cachedIconIfAvailable(for: item))
+        #expect(image.size == NSSize(width: 128, height: 128))
+        #expect(image.representations.allSatisfy { $0 is NSBitmapImageRep })
+    }
+    var saved = 0
+    for _ in 0..<500 {
+        saved = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".png") }.count
+        if saved == records.count { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(saved == records.count)
+}
+
 #if DEBUG
 @Test func cancelledPrefetchesReleaseCapacityForVisibleIcons() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

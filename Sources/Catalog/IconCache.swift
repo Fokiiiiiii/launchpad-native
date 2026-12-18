@@ -5,13 +5,12 @@ import Foundation
 /// Decodes and caches app icons off the main actor.
 ///
 /// Icon loading is kept off the main actor and bounded by finite concurrency.
-/// Requests for the same cache key share one in-flight fetch, while the
-/// memory/disk queues have explicit caps so a catalog refresh cannot retain or
-/// encode an unbounded number of images.
+/// Requests for the same cache key share one in-flight fetch. Drawing, encoding
+/// and writing happen inside the load, so the load queue's width bounds them.
 ///
 /// Cache format switched from TIFF (which encodes multiple resolution
-/// representations) to a single fixed-size PNG, and the disk write is
-/// fire-and-forget so it never delays returning the icon to the caller.
+/// representations) to a single fixed-size PNG, written after the icon has been
+/// handed over so the write never delays the caller.
 import CLaunchpadCore
 
 public final class IconCache: @unchecked Sendable {
@@ -51,9 +50,6 @@ public final class IconCache: @unchecked Sendable {
     private var loadStarts = 0
     #endif
 
-    private let writeStateLock = NSLock()
-    private var pendingWriteCount = 0
-    private let maxPendingWrites = 8
     /// Icons are written under a name that carries the app's modification time, so
     /// every update leaves the previous file behind. Nothing else removes them, so
     /// the folder is trimmed to this many bytes, oldest first.
@@ -249,13 +245,17 @@ public final class IconCache: @unchecked Sendable {
             return
         }
         let fetchStart = DispatchTime.now()
-        let icon = NSWorkspace.shared.icon(forFile: record.bundleURL.path)
+        let source = NSWorkspace.shared.icon(forFile: record.bundleURL.path)
+        // A workspace icon draws itself when first shown, tens of milliseconds on the
+        // main thread. Drawing it here hands out the same picture a disk hit does.
+        let png = Self.pngData(for: source, size: size)
+        let icon = png.flatMap { NSImage(data: $0) } ?? source
         icon.size = NSSize(width: size, height: size)
         logSlowIfNeeded(record: record, phase: "NSWorkspace.icon(forFile:)", start: fetchStart)
         guard hasWaiters(for: key, generation: generation) else { return }
         writeMemory(key, icon)
-        enqueueDiskWrite(icon: icon, record: record, size: size, diskURL: diskURL)
         finish(key: key, generation: generation, image: icon)
+        if let png { writeToDisk(png, at: diskURL) }
     }
 
     private func hasWaiters(for key: String, generation: UUID) -> Bool {
@@ -276,31 +276,9 @@ public final class IconCache: @unchecked Sendable {
         for waiter in work.waiters { waiter.continuation.resume(returning: image) }
     }
 
-    private func enqueueDiskWrite(
-        icon: NSImage,
-        record: ApplicationRecord,
-        size: CGFloat,
-        diskURL: URL
-    ) {
-        writeStateLock.lock()
-        guard pendingWriteCount < maxPendingWrites else {
-            writeStateLock.unlock()
-            return
-        }
-        pendingWriteCount += 1
-        writeStateLock.unlock()
-
+    private func writeToDisk(_ png: Data, at url: URL) {
+        _ = RustFileIO.write(png, to: url)
         writeQueue.async { [self] in
-            defer {
-                writeStateLock.lock()
-                pendingWriteCount -= 1
-                writeStateLock.unlock()
-            }
-            let encodeStart = DispatchTime.now()
-            if let pngData = Self.pngData(for: icon, size: size) {
-                _ = RustFileIO.write(pngData, to: diskURL)
-            }
-            logSlowIfNeeded(record: record, phase: "png-encode+write", start: encodeStart)
             writesSinceTrim += 1
             if writesSinceTrim >= writesPerTrim {
                 writesSinceTrim = 0
