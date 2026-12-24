@@ -89,7 +89,10 @@ pub unsafe extern "C" fn launchpad_catalog_fresh(path: *const c_char, expected: 
     let path = Path::new(std::ffi::OsStr::from_bytes(CStr::from_ptr(path).to_bytes()));
     let Ok(metadata) = fs::metadata(path) else { return 0; };
     if !metadata.is_dir() { return 0; }
-    let Ok(modified) = metadata.modified() else { return 0; };
+    // The time the scanner records is the entry's own, so for an app that is a link it is
+    // the link's, not that of the bundle behind it.
+    let Ok(own) = fs::symlink_metadata(path) else { return 0; };
+    let Ok(modified) = own.modified() else { return 0; };
     let seconds = match modified.duration_since(std::time::UNIX_EPOCH) {
         Ok(value) => value.as_secs_f64(),
         Err(error) => -error.duration().as_secs_f64(),
@@ -118,6 +121,14 @@ mod tests {
         let modified = fs::metadata(&root).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() - 978_307_200.0;
         assert_eq!(unsafe { launchpad_catalog_fresh(path.as_ptr(), modified) }, 1);
         assert_eq!(unsafe { launchpad_catalog_fresh(path.as_ptr(), modified - 5.0) }, 0);
+        fs::File::open(&root).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+        let link = root.with_extension("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let link_modified = fs::symlink_metadata(&link).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() - 978_307_200.0;
+        let link_path = CString::new(link.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { launchpad_catalog_fresh(link_path.as_ptr(), link_modified) }, 1);
+        assert_eq!(unsafe { launchpad_catalog_fresh(link_path.as_ptr(), link_modified - 5.0) }, 0);
+        fs::remove_file(&link).unwrap();
         fs::remove_dir(&root).unwrap();
         assert_eq!(unsafe { launchpad_catalog_fresh(path.as_ptr(), modified) }, 0);
     }

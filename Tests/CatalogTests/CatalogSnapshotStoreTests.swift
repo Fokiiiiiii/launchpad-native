@@ -269,3 +269,53 @@ private func makeSnapshotFixture(in root: URL, name: String = "Fixture.app") thr
     let decoded = try #require(CatalogSnapshotStore.decode(data, maximumRecords: 2))
     #expect(decoded.count == 2)
 }
+
+/// An app in the folder that is itself a link (kept on another volume, or put there by a
+/// package manager) resolves outside the folder. It was dropped from the snapshot, so the
+/// grid opened without it at every launch until the scan had finished.
+@Test func anAppThatIsALinkIsKeptInTheSnapshot() throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let apps = base.appendingPathComponent("Applications", isDirectory: true)
+    let elsewhere = base.appendingPathComponent("Store", isDirectory: true)
+    try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let (target, _) = try makeSnapshotFixture(in: elsewhere, name: "Linked.app")
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: target.bundleURL.path)
+    let link = apps.appendingPathComponent("Linked.app")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target.bundleURL)
+    let source = ApplicationSource(id: "fixture", rootURL: apps, recursive: true, priority: 0)
+    var record = target
+    record.bundleURL = link
+    // What the scanner records: the link's own time.
+    record.lastSeenModificationDate = try #require(try link.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+
+    #expect(CatalogSnapshotStore.classify([record], sources: [source]).fresh == [record])
+    var escaped = target
+    escaped.sourceID = "fixture"
+    #expect(CatalogSnapshotStore.classify([escaped], sources: [source]).fresh.isEmpty)
+}
+
+@Test func twoRecordsWithOneIdentifierDoNotReachTheGrid() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let (record, source) = try makeSnapshotFixture(in: root)
+    #expect(CatalogSnapshotStore.classify([record, record], sources: [source]).fresh == [record])
+}
+
+@Test func savingAnUnchangedSnapshotDoesNotWriteItAgain() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let (record, source) = try makeSnapshotFixture(in: root)
+    let url = root.appendingPathComponent("snapshot.json")
+    func fileNumber() throws -> Int? {
+        try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int
+    }
+    CatalogSnapshotStore.save(records: [record], sources: [source], url: url)
+    let first = try fileNumber()
+    CatalogSnapshotStore.save(records: [record], sources: [source], url: url)
+    #expect(try fileNumber() == first)
+    var renamed = record
+    renamed.displayName = "Renamed"
+    CatalogSnapshotStore.save(records: [renamed], sources: [source], url: url)
+    #expect(CatalogSnapshotStore.load(sources: [source], url: url) == [renamed])
+}

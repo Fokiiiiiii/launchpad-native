@@ -201,8 +201,20 @@ public actor ApplicationScanner {
     func knownSignatures(excluding changedPaths: [String] = []) -> [String: ApplicationBundleReader.KnownSignature] {
         var known: [String: ApplicationBundleReader.KnownSignature] = [:]
         known.reserveCapacity(snapshot.recordsByID.count)
+        // Every folder a change is in, so each app is one lookup: comparing each
+        // change with each app resolved both paths on disk for every pair.
+        var changedFolders: Set<String> = []
+        for changedPath in changedPaths {
+            for path in paths(for: URL(fileURLWithPath: changedPath)) {
+                var folder = path
+                while folder.count > 1, changedFolders.insert(folder).inserted {
+                    folder = (folder as NSString).deletingLastPathComponent
+                }
+            }
+        }
         for record in snapshot.recordsByID.values {
-            if changedPaths.contains(where: { isPath($0, inside: record.bundleURL) }) { continue }
+            if !changedFolders.isEmpty,
+               paths(for: record.bundleURL).contains(where: changedFolders.contains) { continue }
             known[ApplicationBundleReader.signatureCacheKey(for: record.bundleURL)] =
                 ApplicationBundleReader.KnownSignature(
                     modificationDate: record.lastSeenModificationDate,
@@ -289,6 +301,9 @@ public actor ApplicationScanner {
         // known app: 2,000 files took 9 seconds. The app they are in says the same.
         let roots = sources.map { $0.rootURL.resolvingSymlinksInPath().path }
         for path in changedPaths {
+            // Finder writes one whenever a folder's window or icons change; it says
+            // nothing about the apps, and each used to rescan the whole folder.
+            if (path as NSString).lastPathComponent == ".DS_Store" { continue }
             guard let end = path.range(of: ".app/")?.upperBound else { pendingChangedPaths.insert(path); continue }
             let isSourceInside = roots.contains { ($0 + "/").hasPrefix(path[..<end]) }
             pendingChangedPaths.insert(isSourceInside ? path : String(path[..<end].dropLast()))
@@ -411,10 +426,26 @@ public actor ApplicationScanner {
         return resolved.standardizedFileURL
     }
 
+    /// A path as written and with its links followed. An app that is itself a link
+    /// (into another volume, or a package manager's store) is inside the folder it
+    /// is listed in only by the first; a folder reached through a link, only by the
+    /// second.
+    private func paths(for url: URL) -> [String] {
+        let written = url.standardizedFileURL.path
+        let resolved = resolvedPathPreservingMissingComponents(url).path
+        return written == resolved ? [written] : [written, resolved]
+    }
+
     private func isPath(_ changedPath: String, inside rootURL: URL) -> Bool {
-        let root = resolvedPathPreservingMissingComponents(rootURL).path
-        let changed = resolvedPathPreservingMissingComponents(URL(fileURLWithPath: changedPath)).path
-        if changed == root { return true }
-        return root == "/" ? changed.hasPrefix("/") : changed.hasPrefix(root + "/")
+        func contains(_ root: String, _ path: String) -> Bool {
+            path == root || path.hasPrefix(root == "/" ? root : root + "/")
+        }
+        let changedURL = URL(fileURLWithPath: changedPath)
+        // Most answers need no look at the disk.
+        if contains(rootURL.standardizedFileURL.path, changedURL.standardizedFileURL.path) { return true }
+        return contains(
+            resolvedPathPreservingMissingComponents(rootURL).path,
+            resolvedPathPreservingMissingComponents(changedURL).path
+        )
     }
 }

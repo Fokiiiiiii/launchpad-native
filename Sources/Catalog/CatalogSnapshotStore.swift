@@ -277,6 +277,8 @@ public enum CatalogSnapshotStore {
         }
 
         guard data.count <= defaultMaximumBytes else { return }
+        // Most scans change nothing the snapshot holds.
+        if RustFileIO.read(snapshotURL, limit: defaultMaximumBytes) == data { return }
         let directory = snapshotURL.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -323,6 +325,10 @@ public enum CatalogSnapshotStore {
         let resolvedRootByID = sourceByID.mapValues {
             $0.rootURL.standardizedFileURL.resolvingSymlinksInPath().path
         }
+        // As written, too: an app that is itself a link is listed in this folder but
+        // resolves outside it, and was dropped here at every launch, leaving a hole
+        // in the grid until the scan found it again.
+        let writtenRootByID = sourceByID.mapValues { $0.rootURL.standardizedFileURL.path }
         // A source whose root is not there at all — an unmounted volume — says
         // nothing about the apps it holds. Dropping them here meant the scanner
         // never saw them, so it had nothing to carry forward, and the next
@@ -334,12 +340,18 @@ public enum CatalogSnapshotStore {
         }
         var fresh: [ApplicationRecord] = []
         var stale: [ApplicationRecord] = []
+        // The grid refuses two records with one identifier, so a damaged file must
+        // not be able to hand it any.
+        var seenIDs = Set<StableAppID>()
         for record in records {
             guard let source = sourceByID[record.sourceID],
+                  let writtenRoot = writtenRootByID[record.sourceID],
                   let resolvedRoot = resolvedRootByID[record.sourceID],
                   record.bundleURL.pathExtension == "app",
-                  isPath(record.bundleURL, insideResolvedRoot: resolvedRoot),
-                  source.matches(bundleFilename: record.bundleURL.lastPathComponent)
+                  isPath(record.bundleURL.standardizedFileURL.path, inside: writtenRoot)
+                    || isPath(record.bundleURL.standardizedFileURL.resolvingSymlinksInPath().path, inside: resolvedRoot),
+                  source.matches(bundleFilename: record.bundleURL.lastPathComponent),
+                  seenIDs.insert(record.id).inserted
             else { continue }
 
             if rootIsPresent[record.sourceID] == false {
@@ -386,11 +398,7 @@ public enum CatalogSnapshotStore {
         return Array(records.sorted { $0.id.value < $1.id.value }.prefix(maximumRecords))
     }
 
-    /// - Parameter resolvedRoot: an already symlink-resolved root path, hoisted
-    ///   out of the per-record loop by the caller.
-    private static func isPath(_ bundleURL: URL, insideResolvedRoot root: String) -> Bool {
-        let path = bundleURL.standardizedFileURL.resolvingSymlinksInPath().path
-        if path == root { return true }
-        return root == "/" ? path.hasPrefix("/") : path.hasPrefix(root + "/")
+    private static func isPath(_ path: String, inside root: String) -> Bool {
+        path == root || path.hasPrefix(root == "/" ? root : root + "/")
     }
 }

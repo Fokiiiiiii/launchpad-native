@@ -609,3 +609,56 @@ private func ids(_ scanner: ApplicationScanner) async -> Set<StableAppID> {
     #expect(await scanner.currentSnapshot().records.contains { $0.bundleIdentifier == "example.queued" })
     await scanner.stopWatching()
 }
+
+/// The event names the link, which resolves outside the watched folder, so it was taken for
+/// a change somewhere else and the app stayed missing until a relaunch.
+@Test func anAppLinkedIntoTheFolderAppearsWithoutARelaunch() async throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let apps = base.appendingPathComponent("Applications", isDirectory: true)
+    let target = base.appendingPathComponent("Store/Linked.app", isDirectory: true)
+    let contents = target.appendingPathComponent("Contents", isDirectory: true)
+    try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let plist: [String: Any] = ["CFBundleIdentifier": "example.linked", "CFBundleName": "Linked", "CFBundlePackageType": "APPL"]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: contents.appendingPathComponent("Info.plist"))
+    let scanner = ApplicationScanner(sources: [ApplicationSource(id: "apps", rootURL: apps, recursive: true, priority: 0)])
+    _ = await scanner.performFullScan()
+    await scanner.startWatching()
+    try await Task.sleep(for: .seconds(1))
+    try FileManager.default.createSymbolicLink(at: apps.appendingPathComponent("Linked.app"), withDestinationURL: target)
+    for _ in 0..<80 {
+        if await !scanner.currentSnapshot().records.isEmpty { break }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(await scanner.currentSnapshot().records.map(\.bundleIdentifier) == ["example.linked"])
+    await scanner.stopWatching()
+}
+
+/// Finder rewrites `.DS_Store` whenever a window on the folder changes.
+@Test func finderMetadataDoesNotRescanTheFolder() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scans = Gate()
+    let scanner = ApplicationScanner(sources: [ApplicationSource(id: "apps", rootURL: root, recursive: true, priority: 0)], scanReport: { source, known in
+        _ = await scans.nextCall()
+        return await ApplicationBundleReader.scanReport(source: source, knownSignatures: known)
+    })
+    _ = await scanner.performFullScan()
+    await scanner.startWatching()
+    // The folder's own creation is reported too.
+    try await Task.sleep(for: .seconds(2))
+    let before = await scans.totalCalls
+    try Data([1]).write(to: root.appendingPathComponent(".DS_Store"))
+    try await Task.sleep(for: .seconds(1.5))
+    #expect(await scans.totalCalls == before)
+    try Data([1]).write(to: root.appendingPathComponent("Other"))
+    for _ in 0..<80 {
+        if await scans.totalCalls > before { break }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(await scans.totalCalls > before)
+    await scanner.stopWatching()
+}
