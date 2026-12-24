@@ -40,9 +40,20 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
     /// reversal here, but a reversal can never leave the window in the
     /// wrong final state either.
     private var animationGeneration = 0
+    /// True from `hide()` until the window is ordered out. The window still counts
+    /// as visible to AppKit while it fades, and everything that dismisses the
+    /// launcher (the launch itself, the other app activating, losing key) arrives
+    /// during that fade: each one used to start the fade over, and a trigger
+    /// pressed then closed the launcher again instead of bringing it back.
+    private var isHiding = false
+    /// The app that was in front when the launcher opened, to hand the keyboard
+    /// back to when it is dismissed without launching anything.
+    private var previousApplication: NSRunningApplication?
     public var isVisible: Bool {
-        window?.isVisible ?? false
+        !isHiding && window?.isVisible ?? false
     }
+
+    var windowForTesting: NSWindow? { window }
 
     public var currentScreen: NSScreen? {
         window?.screen
@@ -295,7 +306,7 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
     /// closed Settings separately) — nothing to reclaim in that case, and
     /// forcing a hidden window key/front would show it unexpectedly.
     public func reclaimKeyIfVisible() {
-        guard let window, window.isVisible else {
+        guard let window, isVisible else {
             DiagnosticsLog.launcher.info("reclaimKeyIfVisible: bailed (window is nil or not visible)")
             return
         }
@@ -420,6 +431,13 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
         }
         let window = window ?? makeWindow(on: screen)
         let wasVisible = window.isVisible
+        let interruptsHide = isHiding
+        isHiding = false
+        // Opened from the Dock or Finder, this app is in front before it gets here, but
+        // it has no menu bar of its own, so the app it came from still owns that.
+        previousApplication = [NSWorkspace.shared.frontmostApplication, NSWorkspace.shared.menuBarOwningApplication]
+            .compactMap { $0 }
+            .first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
         // Reopening keeps the warm icon cache — only a launcher that stays
         // closed pays the eviction.
         iconEvictionTask?.cancel()
@@ -450,6 +468,14 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
         if !wasVisible {
             rootContentView?.layer?.removeAllAnimations()
             window.alphaValue = 0
+        }
+        // Setting the value alone does not stop a fade that is still running, and
+        // that fade would go on to leave the reopened window invisible.
+        if interruptsHide {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                window.animator().alphaValue = 1
+            }
         }
         // A show that lands while a hide is still shrinking the content takes
         // over from it: the hide's own cleanup is cancelled by the new
@@ -495,12 +521,20 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
         DiagnosticsLog.launcher.info("warm open: trigger to makeKeyAndOrderFront took \(ms, privacy: .public)ms")
     }
 
-    public func hide() {
+    /// - Parameter returnsFocus: whether the app that was in front before takes the
+    ///   keyboard again. Not after launching something: that app is about to come
+    ///   to the front by itself, and may take longer than the fade to do so.
+    public func hide(returnsFocus: Bool = true) {
         guard let window, window.isVisible else {
+            isHiding = false
             stopDismissalMonitors()
             setLauncherPresentation(active: false)
             return
         }
+        // A launch settles where the focus goes even when a dismissal came first.
+        if !returnsFocus { previousApplication = nil }
+        guard !isHiding else { return }
+        isHiding = true
         onDidHide?()
         animationGeneration += 1
         let generation = animationGeneration
@@ -551,6 +585,7 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
 
     private func finishHide(window: LauncherWindow, generation: Int) {
         guard animationGeneration == generation else { return }
+        isHiding = false
         window.orderOut(nil)
         stopDismissalMonitors()
         setLauncherPresentation(active: false)
@@ -561,8 +596,29 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
             layer.transform = CATransform3DIdentity
             CATransaction.commit()
         }
-        refreshOverlayLayout(reason: "hide completed")
+        logOverlayState("hide completed")
+        returnFocusToPreviousApplication()
         scheduleIconCacheEviction()
+    }
+
+    /// Ordering the window out leaves this app, which then has no window at all, in
+    /// front: typing went nowhere until the user clicked the app they had been in.
+    private func returnFocusToPreviousApplication() {
+        let previous = previousApplication
+        previousApplication = nil
+        guard Self.returnsFocus(
+            appIsActive: NSApp.isActive,
+            hasOtherActiveWindow: NSApp.keyWindow != nil || NSApp.modalWindow != nil,
+            previousIsRunning: previous.map { !$0.isTerminated } ?? false
+        ), let previous else { return }
+        NSApp.yieldActivation(to: previous)
+        previous.activate(from: .current, options: [])
+    }
+
+    /// Only while this app is still in front: another app taking over is itself what
+    /// closed the launcher in most cases, and the focus is already where it belongs.
+    static func returnsFocus(appIsActive: Bool, hasOtherActiveWindow: Bool, previousIsRunning: Bool) -> Bool {
+        appIsActive && !hasOtherActiveWindow && previousIsRunning
     }
 
     /// Releases the decoded-icon and wallpaper caches once the launcher has
@@ -625,7 +681,7 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
             viewModel: viewModel,
             gridModel: gridModel,
             iconCache: iconCache,
-            onDidLaunch: { [weak self] in self?.hide() },
+            onDidLaunch: { [weak self] in self?.hide(returnsFocus: false) },
             onDidCancel: { [weak self] in self?.hide() },
             onOpenSettings: { [weak self] in
                 self?.onOpenSettings?()
@@ -790,7 +846,7 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
 
     public func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? LauncherWindow else { return }
-        guard window.isVisible else { return }
+        guard isVisible else { return }
         setLauncherPresentation(active: true)
         applyFramePolicy(to: window, reason: "windowDidBecomeKey")
     }
@@ -809,7 +865,7 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
 
     public func windowDidChangeScreen(_ notification: Notification) {
         guard let window = notification.object as? LauncherWindow else { return }
-        guard window.isVisible else { return }
+        guard isVisible else { return }
         setLauncherPresentation(active: true)
         applyFramePolicy(to: window, reason: "windowDidChangeScreen")
         refreshOverlayLayout(reason: "did change screen")

@@ -436,3 +436,44 @@ func quickMenuKeepsUnavailableItemsDisabled() throws {
     #expect(isEnabled("toggleSortOrder", in: sortMenu) == false)
     #expect(isEnabled("toggleSortFolders", in: sortMenu) == false)
 }
+
+@Test @MainActor func focusGoesBackOnlyWhileThisAppIsStillInFront() {
+    #expect(LauncherWindowController.returnsFocus(appIsActive: true, hasOtherActiveWindow: false, previousIsRunning: true))
+    // Another app coming forward is what closed the launcher.
+    #expect(!LauncherWindowController.returnsFocus(appIsActive: false, hasOtherActiveWindow: false, previousIsRunning: true))
+    #expect(!LauncherWindowController.returnsFocus(appIsActive: true, hasOtherActiveWindow: true, previousIsRunning: true))
+    #expect(!LauncherWindowController.returnsFocus(appIsActive: true, hasOtherActiveWindow: false, previousIsRunning: false))
+}
+
+/// A trigger pressed while the launcher was fading out closed it again, and a fade that was
+/// still running could leave a window that had been shown again invisible.
+@Test @MainActor func openingDuringTheFadeOutLeavesTheLauncherVisible() async throws {
+    _ = NSApplication.shared
+    guard !NSScreen.screens.isEmpty else { return }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let controller = LauncherWindowController(
+        iconCache: IconCache(cacheDirectory: directory.appendingPathComponent("icons")),
+        layoutStore: LayoutStore(directory: directory)
+    )
+    var dismissals = 0
+    controller.setOnDidHide { dismissals += 1 }
+    controller.show()
+    try await Task.sleep(for: .seconds(0.4))
+    let window = try #require(controller.windowForTesting)
+    #expect(controller.isVisible)
+    controller.hide()
+    controller.hide()
+    #expect(dismissals == 1)
+    #expect(!controller.isVisible)
+    try await Task.sleep(for: .seconds(0.08))
+    controller.toggle()
+    #expect(controller.isVisible)
+    try await Task.sleep(for: .seconds(0.6))
+    #expect(window.isVisible)
+    #expect(window.alphaValue == 1)
+    controller.hide()
+    try await Task.sleep(for: .seconds(0.6))
+    #expect(!window.isVisible)
+    #expect(!controller.isVisible)
+}

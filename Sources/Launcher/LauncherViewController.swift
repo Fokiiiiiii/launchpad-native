@@ -34,7 +34,8 @@ final class LauncherViewController: NSViewController, NSTextFieldDelegate, NSCol
         iconCache: iconCache,
         onLaunch: { [weak self] record in self?.launch(record) },
         onBackgroundClick: { [weak self] in self?.dismissForBackgroundClick() },
-        onDismiss: { [weak self] in self?.onDidCancel() },
+        // The grid asks for this when it is handing over to Finder.
+        onDismiss: { [weak self] in self?.onDidLaunch() },
         onRequestUninstall: { [weak self] record in self?.onRequestUninstall(record) }
     )
 
