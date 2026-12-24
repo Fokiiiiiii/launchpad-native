@@ -24,7 +24,7 @@ mark() { echo "=== $1" ; echo "=== $1" >> "$OUT/log.txt"; }
 open -a TextEdit; sleep 4; echo "front before: $(front)"
 for run in cold1 warm2 warm3; do
   mark "launch $run"
-  [ "$run" = warm2 ] && { sample AppHost 3 1 -wait -mayDie -file "$OUT/sample-launch.txt" >/dev/null 2>&1 & sleep 1; }
+  [ "$run" = warm2 ] && { ( P=; while [ -z "$P" ]; do P=$(pidof_app); done; sample "$P" 2 1 -mayDie -fullPaths -file "$OUT/sample-launch.txt" ) >"$OUT/sample.err" 2>&1 & }
   open "$APP"; sleep 9
   [ "$run" = cold1 ] && { shot "$run-open"; sleep 6; }
   mem "$run open"
@@ -49,7 +49,7 @@ c1=$(ps -o time= -p "$P"); sleep 30; c2=$(ps -o time= -p "$P"); echo "idle cpu t
 vmmap --summary "$P" > "$OUT/vmmap.txt" 2>&1
 heap "$P" --sortBySize 2>/dev/null | head -60 > "$OUT/heap.txt"
 sudo footprint "$P" > "$OUT/footprint.txt" 2>&1
-leaks "$P" 2>/dev/null | tail -40 > "$OUT/leaks.txt"
+leaks "$P" 2>/dev/null > "$OUT/leaks.txt"
 mark "new app"
 bash "$HERE/fixtures.sh" 1 ; cp -R "$HOME/Applications/Bench/Bench 001.app" "$HOME/Applications/Fresh.app"; sleep 4
 kill $LOGPID
@@ -57,9 +57,12 @@ grep -E "warm open|Full scan|search index|restored|Incremental|Catalog ready|===
 ls -la "$HOME/Library/Application Support/com.launchpadnative.app" "$HOME/Library/Caches/com.launchpadnative.app/icons" | head -20
 du -sk "$HOME/Library/Caches/com.launchpadnative.app/icons"
 grep -E "reload|overlay state" "$OUT/log.txt" | tail -4
-echo "@@SAMPLE"; awk '/Thread_.*main-thread|DispatchQueue_1/{p=1} p&&/^    [0-9]+ Thread_/&&!/DispatchQueue_1/{if(seen)exit} {if(p){seen=1;print}}' "$OUT/sample-launch.txt" | awk '{match($0,/[0-9]+ /); n=substr($0,RSTART,RLENGTH)+0; if(n>=6)print}' | cut -c1-230 | head -700
+echo "@@SAMPLE"; head -c 600 "$OUT/sample.err"; awk '/Thread_/{n++} n==1' "$OUT/sample-launch.txt" | awk '{match($0,/[0-9]+ /); n=substr($0,RSTART,RLENGTH)+0; if(n>=5)print}' | sed -e 's/  (in [^)]*)//' -e 's/  \[0x[^]]*\]//' -e 's/ + [0-9,.]*$//' | cut -c1-210 | head -900
 echo "@@HEAP"; cat "$OUT/heap.txt" | cut -c1-140 | head -45
 echo "@@VMMAP"; tail -60 "$OUT/vmmap.txt" | cut -c1-140
-echo "@@LEAKS"; cat "$OUT/leaks.txt" | cut -c1-200 | head -20
-for n in cold1-open open hidden rapid; do [ -f "$OUT/$n.png" ] && { sips -Z 900 -s format jpeg -s formatOptions 45 "$OUT/$n.png" --out "$OUT/$n.jpg" >/dev/null 2>&1; echo "@@IMG $n"; base64 -b 4000 -i "$OUT/$n.jpg" ; echo; echo "@@END"; }; done
+echo "@@LEAKS"; grep -E "leaks for|ROOT" "$OUT/leaks.txt" | cut -c1-200 | head -40
+mark "malloc stacks"
+quit_app; sleep 2; open --env MallocStackLogging=lite "$APP"; sleep 9; P=$(pidof_app)
+echo "@@MALLOC"; malloc_history "$P" -callTree -q 2>/dev/null | awk '{match($0,/\([0-9.]+[MK]?\)/)} /M\)|[0-9][0-9][0-9]K\)/' | sed -e 's/  (in [^)]*)//' -e 's/  \[0x[^]]*\]//' | cut -c1-210 | head -500
+for n in open rapid; do [ -f "$OUT/$n.png" ] && { sips -Z 900 -s format jpeg -s formatOptions 45 "$OUT/$n.png" --out "$OUT/$n.jpg" >/dev/null 2>&1; echo "@@IMG $n"; base64 -b 4000 -i "$OUT/$n.jpg" ; echo; echo "@@END"; }; done
 exit 0
