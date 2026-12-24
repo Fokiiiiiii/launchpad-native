@@ -235,7 +235,10 @@ public final class IconCache: @unchecked Sendable {
         }
         let diskURL = cacheFileURL(forKey: key)
         let diskStart = DispatchTime.now()
-        if let data = RustFileIO.read(diskURL), let image = NSImage(data: data) {
+        // Mapped, not read: AppKit keeps the encoded picture for as long as the icon is
+        // cached, and as pages of the file it does not count as this app's memory. The
+        // file is only ever replaced or deleted whole, so a mapping stays valid.
+        if let data = try? Data(contentsOf: diskURL, options: .mappedIfSafe), let image = NSImage(data: data) {
             guard hasWaiters(for: key, generation: generation) else { return }
             // Disk PNGs contain 2x pixels; retain the requested logical point size.
             image.size = NSSize(width: size, height: size)
