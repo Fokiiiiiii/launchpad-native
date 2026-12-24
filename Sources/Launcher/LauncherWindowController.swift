@@ -20,6 +20,11 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
     private let viewModel = LauncherViewModel()
     private let gridModel: GridModel
     private let iconCache: IconCache
+    private struct ShownGeometry: Equatable {
+        let frame: NSRect
+        let displayID: CGDirectDisplayID
+    }
+    private var lastShownGeometry: ShownGeometry?
     /// Pending delayed release of the decoded-icon memory cache — see
     /// `scheduleIconCacheEviction()`. Cancelled whenever the launcher reopens.
     private var iconEvictionTask: Task<Void, Never>?
@@ -504,9 +509,15 @@ public final class LauncherWindowController: NSObject, NSWindowDelegate {
         // then rebuild them with the settled layout metrics.
         viewController?.view.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
-        viewController?.reloadGrid()
-        viewController?.view.layoutSubtreeIfNeeded()
-        window.displayIfNeeded()
+        // The cells of the last time are still there and follow every change made while
+        // hidden, so they are only rebuilt when the space they are laid out in is new.
+        let shownIn = ShownGeometry(frame: frame, displayID: LauncherBackgroundView.displayID(of: screen))
+        if lastShownGeometry != shownIn {
+            lastShownGeometry = shownIn
+            viewController?.reloadGrid()
+            viewController?.view.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
         // Do not rely on CA's animator to perform the first visibility
         // transition. If window ordering and app activation land in the same
         // event turn, the animation transaction can be deferred and
