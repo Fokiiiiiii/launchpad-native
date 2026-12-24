@@ -989,3 +989,14 @@ func aStaticWallpaperIsShownTheWayItsOrientationSays() async throws {
     #expect(image.extent.width == 640)
     #expect(image.extent.height == WallpaperImageCache.blurInputMaxDimension)
 }
+
+@Test @MainActor func sharpWallpapersAreKeptByTheirSizeNotTheirNumber() {
+    let megabyte = 1024 * 1024
+    #expect(WallpaperImageCache.overflow(sizes: []) == 0)
+    #expect(WallpaperImageCache.overflow(sizes: Array(repeating: 2 * megabyte, count: 8)) == 0)
+    #expect(WallpaperImageCache.overflow(sizes: Array(repeating: 2 * megabyte, count: 9)) == 1)
+    // Two displays with a sharp picture each still fit.
+    #expect(WallpaperImageCache.overflow(sizes: [33 * megabyte, 33 * megabyte]) == 0)
+    #expect(WallpaperImageCache.overflow(sizes: Array(repeating: 33 * megabyte, count: 5)) == 3)
+    #expect(WallpaperImageCache.overflow(sizes: [2 * megabyte, 200 * megabyte]) == 1)
+}

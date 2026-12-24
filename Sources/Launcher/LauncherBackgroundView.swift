@@ -225,6 +225,12 @@ final class LauncherBackgroundView: NSView {
                 self.wallpaperTask = nil
                 return
             }
+            // Every open asks again and nearly always gets the picture already shown;
+            // fading it into itself composites the whole screen twice for 0.2 seconds.
+            if let shown = self.wallpaperLayer.contents, (shown as AnyObject) === image {
+                self.wallpaperTask = nil
+                return
+            }
             if self.wallpaperLayer.contents != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let transition = CATransition()
                 transition.type = .fade

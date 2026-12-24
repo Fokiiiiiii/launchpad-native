@@ -638,6 +638,9 @@ enum WallpaperImageCache {
     private static var cache: [CacheKey: CGImage] = [:]
     private static var cacheOrder: [CacheKey] = []
     private static let cacheLimit = 8
+    /// A blurred picture is about 2 MB, but one kept sharp is up to 33 MB, and a desktop
+    /// that changes its picture through the day filled all eight places with those.
+    private static let cacheByteLimit = 72 * 1024 * 1024
     private static var inFlight: [CacheKey: Task<CGImage?, Never>] = [:]
     private static let maxConcurrentLoads = 2
     private static let maxVideoFrameWaitNanoseconds: UInt64 = 750_000_000
@@ -915,10 +918,24 @@ enum WallpaperImageCache {
     private static func store(_ image: CGImage, for key: CacheKey) {
         cache[key] = image
         markUsed(key)
-        while cacheOrder.count > cacheLimit {
-            let evictedKey = cacheOrder.removeFirst()
+        let sizes = cacheOrder.map { cache[$0].map { $0.bytesPerRow * $0.height } ?? 0 }
+        for evictedKey in cacheOrder.prefix(overflow(sizes: sizes)) {
             cache.removeValue(forKey: evictedKey)
         }
+        cacheOrder.removeFirst(overflow(sizes: sizes))
+    }
+
+    /// How many of the oldest images (`sizes` is oldest first) have to go. The newest is
+    /// always kept, whatever its size.
+    static func overflow(sizes: [Int]) -> Int {
+        var kept = 0
+        var bytes = 0
+        for size in sizes.reversed() {
+            guard kept == 0 || (kept < cacheLimit && bytes + size <= cacheByteLimit) else { break }
+            kept += 1
+            bytes += size
+        }
+        return sizes.count - kept
     }
 
     /// Releases every cached blurred wallpaper. These are full-screen-derived
