@@ -18,10 +18,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  rust:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            .build/rust
+          key: rust-test-${{ runner.os }}-${{ hashFiles('launchpad-core/Cargo.lock') }}
+          restore-keys: rust-test-${{ runner.os }}-
+      - name: Test the Rust core
+        run: cargo test --manifest-path launchpad-core/Cargo.toml --target-dir .build/rust --locked
+
+  # The grid's tests all need the main thread, one after the other, and take as long as every other test together, so
+  # they run on a machine of their own. The two filters are each other's opposite: a new test target lands in "rest".
   test:
     # The app is compiled against the macOS 27 SDK, which ships with Xcode 27.
     runs-on: xcode-27
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: grid
+            select: --filter ^GridTests\.
+          - name: rest
+            select: --skip ^GridTests\.
+    name: test (${{ matrix.name }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -29,22 +55,32 @@ jobs:
       - run: ./Scripts/restore-mtimes.sh
       # There are no package dependencies, so the build directory is the whole
       # cache. A run starts from the newest one and rebuilds only what changed.
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: cache
         with:
           path: .build
           key: swift-debug-${{ runner.os }}-${{ hashFiles('Package.swift') }}-${{ github.sha }}
           restore-keys: |
             swift-debug-${{ runner.os }}-${{ hashFiles('Package.swift') }}-
-      - name: Build Rust core
-        run: |
-          cargo test --manifest-path launchpad-core/Cargo.toml --target-dir .build/rust --locked
-          MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --manifest-path launchpad-core/Cargo.toml --target-dir .build/rust --release --locked
       - name: Build
-        run: swift build
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --manifest-path launchpad-core/Cargo.toml --target-dir .build/rust --release --locked
+          swift build --build-tests
       - name: Test
         timeout-minutes: 10
         run: |
+          set -o pipefail
           # The suite takes under a minute. If it is still running well after that it
           # is stuck, and the stack of the test process says where.
           ( sleep 180; pid=$(pgrep -f swiftpm-testing | awk 'NR==1'); if [ -n "$pid" ]; then sample "$pid" 3 -file "$RUNNER_TEMP/stuck.txt" >/dev/null 2>&1; awk 'NR<=250' "$RUNNER_TEMP/stuck.txt"; fi ) &
-          swift test
+          swift test --skip-build ${{ matrix.select }} | tee "$RUNNER_TEMP/test.txt"
+          # swift test also succeeds when a test process ends early without an error, or when a filter matches nothing.
+          awk '/Test run started/ { started++ }
+            /Test run with [0-9]+ tests?/ { finished++; for (i = 1; i < NF; i++) if ($i == "with") ran += $(i + 1) }
+            END { print ran + 0, "tests ran;", started + 0, "test processes started and", finished + 0, "finished"; exit ran < 1 || started != finished }' "$RUNNER_TEMP/test.txt"
+      # Both machines build the same thing; one copy is enough.
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: matrix.name == 'rest' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: .build
+          key: ${{ steps.cache.outputs.cache-primary-key }}

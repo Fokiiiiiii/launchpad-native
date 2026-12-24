@@ -152,5 +152,9 @@ private func plainWindow() -> NSWindow {
     }
     RunLoop.main.add(timer, forMode: .modalPanel)
     alert.runModalInFront()
+    // Leaving the modal session can also stop the run loop around it a moment later. Here that is the test process's own,
+    // and the process then ended with success and the rest of the suite unrun. An inner run takes such a stop instead.
+    let settled = Date(timeIntervalSinceNow: 0.5)
+    while Date() < settled { RunLoop.main.run(mode: .default, before: settled) }
     #expect(level > Int(CGWindowLevelForKey(.dockWindow)) + 1)
 }
