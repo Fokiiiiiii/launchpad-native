@@ -306,8 +306,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
                 currentPage = page
             }
             displayedLayoutMode = model.layoutMode
-            pageTransitionGeneration &+= 1
-            pendingEdgeSelection = nil
+            cancelPendingJump()
             forceResetPageDrag()
             collectionView.cancelMarquee()
             itemDrag.cancelItemDragIfNeeded()
@@ -540,6 +539,8 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 18
     }
     private var pageTransitionGeneration = 0
+    /// The page a jump is on its way to, until it is swapped in.
+    private var pendingJumpPage: Int?
 
     /// Where the keyboard selection lands on a page the arrow keys are still
     /// turning to. The page is swapped in a third of a second after the key, so
@@ -580,8 +581,15 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         }
     }
 
+    private func cancelPendingJump() {
+        pageTransitionGeneration &+= 1
+        pendingEdgeSelection = nil
+        pendingJumpPage = nil
+    }
+
     private func jumpToPage(_ index: Int, landingOn edge: PageEdge? = nil) {
-        guard model.pages.indices.contains(index), index != currentPage || collectionView.numberOfSections == 0 else { return }
+        guard model.pages.indices.contains(index),
+              index != (pendingJumpPage ?? currentPage) || collectionView.numberOfSections == 0 else { return }
         // Page dots and the arrow keys reach here too, and mid-drag they have
         // the same problem as a swipe — see the swipe wiring in `loadView`.
         guard !itemDrag.isDragging, !collectionView.isMarqueeActive else { return }
@@ -589,6 +597,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         pageTransitionGeneration &+= 1
         let generation = pageTransitionGeneration
         pendingEdgeSelection = edge
+        pendingJumpPage = index
         prefetchAdjacentPageIcons(including: index)
         collectionView.wantsLayer = true
         collectionView.alphaValue = 1
@@ -621,6 +630,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay) { [weak self] in
             Task { @MainActor in
                 guard let self, self.pageTransitionGeneration == generation else { return }
+                self.pendingJumpPage = nil
 
                 // The model can lose pages while the exit animation runs (a
                 // catalog update removes an emptied one), and `reload()` does not
@@ -681,7 +691,9 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     }
 
     private func jumpToAdjacentPage(delta: Int) {
-        jumpToPage(currentPage + delta)
+        // Counted from the page a turn in progress is going to: from the one still
+        // showing, a second click in that quarter of a second went nowhere new.
+        jumpToPage((pendingJumpPage ?? currentPage) + delta)
     }
 
 
@@ -693,6 +705,11 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         if dragDirection != 0 || dragNeighborView != nil {
             DiagnosticsLog.grid.notice("beginPageDrag: previous drag still settling, finishing it immediately so this swipe isn't dropped")
             finishPageDrag(targetPage: pendingPageDragTargetPage ?? currentPage)
+        }
+        // A jump still on its way would swap its page in under the fingers.
+        if let target = pendingJumpPage {
+            cancelPendingJump()
+            finishPageDrag(targetPage: min(target, max(model.pages.count - 1, 0)))
         }
         guard collectionView.bounds.width > 0 else {
             DiagnosticsLog.grid.notice("beginPageDrag: bailed, collectionView.bounds.width <= 0")
@@ -907,8 +924,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     }
 
     public func resetToFirstPage() {
-        pageTransitionGeneration &+= 1
-        pendingEdgeSelection = nil
+        cancelPendingJump()
         currentPage = 0
         verticalGrid.resetToTop()
         forceResetPageDrag()
@@ -954,6 +970,10 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     func neighborPageForTesting(page: Int, hidingItemAt hiddenIndex: Int? = nil) -> NSView? {
         makeNeighborPageView(forPage: page, hidingItemAt: hiddenIndex)
     }
+
+    /// Test hooks for a page turn that is still on its way.
+    var currentPageForTesting: Int { currentPage }
+    func jumpToAdjacentPageForTesting(delta: Int) { jumpToAdjacentPage(delta: delta) }
 
     /// Test hook: starts a page swipe and moves it by `deltaX`, as the
     /// trackpad would, and returns the neighbouring page it brought in. End it
@@ -1273,6 +1293,8 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     }
 
     private func openFolder(_ folderID: FolderID) {
+        // Without a panel nothing would bring the grid hidden below back.
+        guard model.folders[folderID] != nil else { return }
         let metrics = currentIconLayoutMetrics
         // Whatever a previous open left behind, start from visible.
         collectionView.alphaValue = 1
@@ -1354,6 +1376,10 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     }
 
     private func showWindows(for record: ApplicationRecord, anchorView: NSView) {
+        // A reload while the menu was open replaces the cell, and a popover on a view
+        // that is no longer in a window is an exception.
+        guard view.window != nil else { return }
+        let anchorView = anchorView.window == nil ? view : anchorView
         let popover = NSPopover()
         let browserVC = WindowBrowserPopoverController(
             bundleIdentifier: record.bundleIdentifier,
@@ -1468,7 +1494,7 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         case .folder(let folderID):
             return ContextMenuBuilder.folderMenu(
                 open: { [weak self] in self?.openFolder(folderID) },
-                rename: { [weak self] in self?.promptRenameFolder(at: indexPath) },
+                rename: { [weak self] in self?.promptRenameFolder(folderID) },
                 ungroup: { [weak self] in
                     guard let self else { return }
                     self.model.ungroupFolder(folderID)
@@ -1562,9 +1588,10 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
         }
     }
 
-    private func promptRenameFolder(at indexPath: IndexPath) {
-        guard case .folder(let folderID) = model.pages[currentPage][indexPath.item],
-              let folder = model.folders[folderID] else { return }
+    /// Takes the folder itself, not where it was when the menu opened: a catalog update
+    /// can move it, or take its page away, while the menu is up.
+    private func promptRenameFolder(_ folderID: FolderID) {
+        guard let folder = model.folders[folderID] else { return }
         RenamePrompt.run(currentName: folder.name) { [weak self] newName in
             self?.model.renameFolder(folderID, to: newName)
             Task { await self?.model.save() }
@@ -1690,7 +1717,9 @@ public final class GridViewController: NSViewController, NSCollectionViewDataSou
     }
 
     public func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        model.pages.indices.contains(currentPage) ? model.pages[currentPage].count : 0
+        // Hidden in vertical mode, but AppKit builds a hidden view's cells all the same.
+        guard model.layoutMode == .paged else { return 0 }
+        return model.pages.indices.contains(currentPage) ? model.pages[currentPage].count : 0
     }
 
     public func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {

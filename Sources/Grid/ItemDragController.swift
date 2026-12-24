@@ -157,13 +157,14 @@ final class ItemDragController {
     var isDragging: Bool { activeItemDrag != nil }
 
 
-    private var pendingItemPress: (indexPath: IndexPath, startPoint: NSPoint)?
+    private var pendingItemPress: (indexPath: IndexPath, item: LayoutItem, startPoint: NSPoint)?
     private var activeItemDrag: ItemDrag.ItemDragSession?
     private var itemDragGeneration = 0
     private var lastAnimatedValueByLayer: [ObjectIdentifier: (x: CGFloat, xTime: CFTimeInterval, y: CGFloat, yTime: CFTimeInterval)] = [:]
 
 
     private var cachedDockFrames: [CGRect] = []
+    private var cachedDockOrientation = "bottom"
     private var lastDockFrameCheck: CFTimeInterval = 0
 
     private var itemDragMouseDownEvent: NSEvent?
@@ -238,7 +239,7 @@ final class ItemDragController {
         }
 
         let point = collectionView.convert(event.locationInWindow, from: nil)
-        pendingItemPress = (indexPath, point)
+        pendingItemPress = (indexPath, clicked, point)
         applyPressFeedback(at: indexPath, pressed: true)
     }
 
@@ -256,13 +257,13 @@ final class ItemDragController {
                     let now = CACurrentMediaTime()
                     if now - lastDockFrameCheck >= 0.15 {
                         cachedDockFrames = DockSafeArea.visibleDockFrames(on: screen)
+                        cachedDockOrientation = UserDefaults(suiteName: "com.apple.dock")?.string(forKey: "orientation") ?? "bottom"
                         lastDockFrameCheck = now
                     }
                 }
-                let preferences = UserDefaults(suiteName: "com.apple.dock")
                 let nearBottomDock = DockSafeArea.isHiddenBottomDockEdge(
                     point: mouse, screenFrame: screen.frame,
-                    orientation: preferences?.string(forKey: "orientation") ?? "bottom", canReveal: true
+                    orientation: cachedDockOrientation, canReveal: true
                 )
                 if (nearBottomDock || DockSafeArea.containsDock(point: mouse, screenFrame: screen.frame, dockFrames: cachedDockFrames)),
                    let downEvent = itemDragMouseDownEvent, let window = collectionView.window {
@@ -299,6 +300,10 @@ final class ItemDragController {
         guard let pending = pendingItemPress else { return }
         let distance = hypot(point.x - pending.startPoint.x, point.y - pending.startPoint.y)
         guard distance >= ItemDrag.itemDragThresholdDistance else { return }
+        guard isStillInPlace(pending.item, at: pending.indexPath) else {
+            pendingItemPress = nil
+            return
+        }
         beginItemDrag(indexPath: pending.indexPath, pressPoint: pending.startPoint, currentPoint: point)
         if activeItemDrag != nil { handleItemMouseDragged(event: event) }
     }
@@ -313,7 +318,16 @@ final class ItemDragController {
         pendingItemPress = nil
         applyPressFeedback(at: pending.indexPath, pressed: false)
         clearGroupSelection()
+        // A catalog update or a page turn between the press and the release puts
+        // another app in this slot; opening that one is not what was clicked.
+        guard isStillInPlace(pending.item, at: pending.indexPath) else { return }
         callbacks.activateItem(pending.indexPath)
+    }
+
+    private func isStillInPlace(_ item: LayoutItem, at indexPath: IndexPath) -> Bool {
+        model.pages.indices.contains(currentPage)
+            && model.pages[currentPage].indices.contains(indexPath.item)
+            && model.pages[currentPage][indexPath.item] == item
     }
 
     func cancelItemDragIfNeeded() {

@@ -2356,3 +2356,84 @@ private func bundleIDs(_ pages: [[LayoutItem]]) -> [[String]] {
     let placed = model.pages.flatMap { $0 }
     #expect(placed.count == 5)
 }
+
+@MainActor private func pagedController(directory: URL, apps: Int, onLaunch: @escaping (ApplicationRecord) -> Void = { _ in }) async -> (GridModel, GridViewController, [ApplicationRecord]) {
+    let model = makeModel(directory: directory)
+    await model.loadDocument()
+    let records = (0..<apps).map { record(String(format: "App%03d", $0), id: "id\($0)") }
+    model.reconcile(with: records)
+    let controller = GridViewController(model: model, iconCache: IconCache(), onLaunch: onLaunch, onBackgroundClick: {})
+    controller.view.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+    controller.view.layoutSubtreeIfNeeded()
+    return (model, controller, records)
+}
+
+@MainActor private func pagedCollection(in controller: GridViewController) -> GridCollectionView? {
+    let scrollViews = controller.view.subviews.compactMap { $0 as? NSScrollView }
+    return scrollViews.first?.documentView as? GridCollectionView
+}
+
+/// The page changes a quarter of a second after the click, and the next click counted from
+/// the page still showing, so two quick clicks on the arrow moved one page.
+@Test @MainActor func twoQuickPageClicksMoveTwoPages() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (model, controller, _) = await pagedController(directory: dir, apps: 105)
+    #expect(model.pages.count >= 3)
+    controller.jumpToAdjacentPageForTesting(delta: 1)
+    controller.jumpToAdjacentPageForTesting(delta: 1)
+    // Waited for, not timed: other tests can hold the main thread for seconds.
+    for _ in 0..<200 where controller.currentPageForTesting != 2 { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(controller.currentPageForTesting == 2)
+    controller.jumpToAdjacentPageForTesting(delta: -1)
+    controller.jumpToAdjacentPageForTesting(delta: -1)
+    for _ in 0..<200 where controller.currentPageForTesting != 0 { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(controller.currentPageForTesting == 0)
+}
+
+/// The jump's page used to be swapped in while the swipe was already moving the grid.
+@Test @MainActor func aSwipeStartedDuringAPageJumpContinuesFromThatPage() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (_, controller, _) = await pagedController(directory: dir, apps: 105)
+    controller.jumpToAdjacentPageForTesting(delta: 1)
+    let neighbor = controller.pageDragForTesting(deltaX: -30)
+    #expect(neighbor != nil)
+    #expect(controller.currentPageForTesting == 1)
+    try await Task.sleep(for: .seconds(0.8))
+    #expect(neighbor?.superview != nil)
+    #expect(controller.currentPageForTesting == 1)
+    controller.resetDragStateIfNeeded()
+}
+
+/// The release used to open whatever had moved into the slot since the press.
+@Test @MainActor func aClickDoesNotOpenAnAppThatMovedIntoTheSlot() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var launched: [StableAppID] = []
+    let (model, controller, records) = await pagedController(directory: dir, apps: 10) { launched.append($0.id) }
+    let collection = try #require(pagedCollection(in: controller))
+    let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    let first = IndexPath(item: 0, section: 0)
+    collection.onItemMouseDown?(first, event)
+    model.reconcile(with: Array(records.dropFirst()))
+    collection.onItemMouseUp?(event)
+    #expect(launched.isEmpty)
+    collection.onItemMouseDown?(first, event)
+    collection.onItemMouseUp?(event)
+    #expect(launched == [records[1].id])
+}
+
+/// Only the visible grid needs cells.
+@Test @MainActor func theHiddenPagedGridHasNoCellsInVerticalMode() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (model, controller, _) = await pagedController(directory: dir, apps: 60)
+    let paged = try #require(pagedCollection(in: controller))
+    let shown = paged.numberOfItems(inSection: 0)
+    #expect(shown == model.pages[0].count)
+    model.setLayoutMode(.verticalScroll)
+    #expect(paged.numberOfItems(inSection: 0) == 0)
+    model.setLayoutMode(.paged)
+    #expect(paged.numberOfItems(inSection: 0) == shown)
+}
