@@ -34,6 +34,29 @@ public enum LayoutJSON {
 public actor LayoutStore {
     private let primaryURL: URL
     private let backupURL: URL
+    /// What `layout.json` holds and which file that was read from or written to. Reading
+    /// the file back to check it, and writing the same thing again, is most of what a save
+    /// costs; neither is needed while the file on disk is still that one.
+    private var known: (document: LayoutDocument, file: FileStamp)?
+
+    private struct FileStamp: Equatable {
+        let inode: UInt64
+        let size: Int64
+        let seconds: Int
+        let nanoseconds: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            let found = url.withUnsafeFileSystemRepresentation { path in
+                path.map { stat($0, &info) == 0 } ?? false
+            }
+            guard found else { return nil }
+            inode = UInt64(info.st_ino)
+            size = Int64(info.st_size)
+            seconds = Int(info.st_mtimespec.tv_sec)
+            nanoseconds = Int(info.st_mtimespec.tv_nsec)
+        }
+    }
 
     public init(directory: URL? = nil) {
         let applicationSupport = FileManager.default
@@ -56,8 +79,12 @@ public actor LayoutStore {
     /// throws — an unreadable store degrades to `.empty` rather than
     /// crashing the launcher.
     public func load() -> LayoutDocument {
+        // Taken before the read, so a change during it does not go unnoticed.
+        let file = FileStamp(primaryURL)
+        known = nil
         switch Self.decode(at: primaryURL) {
         case .success(let doc):
+            known = file.map { (doc, $0) }
             return doc
         case .failure(let error):
             if FileManager.default.fileExists(atPath: primaryURL.path) {
@@ -80,6 +107,9 @@ public actor LayoutStore {
     /// before the new one lands, so a write that fails partway never leaves
     /// the store worse off than before.
     public func save(_ document: LayoutDocument, updateBackup: Bool = true) throws {
+        let current = FileStamp(primaryURL)
+        let isKnownFile = current != nil && known?.file == current
+        if isKnownFile, known?.document == document { return }
         // Retry on every save: the directory may have been blocked when the store was created.
         do {
             try FileManager.default.createDirectory(at: primaryURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -94,7 +124,7 @@ public actor LayoutStore {
             throw LayoutStoreError.encodingFailed(error)
         }
 
-        if FileManager.default.fileExists(atPath: primaryURL.path), case .failure = Self.decode(at: primaryURL) {
+        if !isKnownFile, FileManager.default.fileExists(atPath: primaryURL.path), case .failure = Self.decode(at: primaryURL) {
             quarantineUnreadablePrimary()
         } else if updateBackup && FileManager.default.fileExists(atPath: primaryURL.path) {
             do {
@@ -112,6 +142,7 @@ public actor LayoutStore {
             }
         }
 
+        known = nil
         let status = primaryURL.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return 22 }
             return data.withUnsafeBytes { bytes in
@@ -121,6 +152,7 @@ public actor LayoutStore {
         guard status == 0 else {
             throw LayoutStoreError.writeFailed(NSError(domain: NSPOSIXErrorDomain, code: Int(status)))
         }
+        known = FileStamp(primaryURL).map { (document, $0) }
     }
 
     /// Moves a primary file that cannot be decoded out of the way, keeping it

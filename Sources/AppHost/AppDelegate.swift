@@ -16,6 +16,7 @@ import WhatsNew
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var scanner: ApplicationScanner?
+    private var snapshotSave: Task<Void, Never>?
     private let layoutStore = LayoutStore()
     private let iconCache = IconCache()
     private lazy var launcherWindowController = LauncherWindowController(iconCache: iconCache, layoutStore: layoutStore)
@@ -338,7 +339,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // drops its place.
                 let records = update.records
                 let sources = applicationSources()
-                Task.detached(priority: .utility) {
+                // One after another: two at once could finish in the wrong order and
+                // leave the older catalog on disk.
+                let previousSave = snapshotSave
+                snapshotSave = Task.detached(priority: .utility) {
+                    await previousSave?.value
                     CatalogSnapshotStore.save(records: records, sources: sources)
                 }
             }

@@ -476,7 +476,7 @@ public struct KnownApplication: Codable, Sendable, Hashable {
 /// existed) is what actually triggers the fall-through past the last-
 /// known-good backup to `.empty` — the failure mode that motivated this
 /// pattern in the first place.
-public struct LayoutDocument: Codable, Sendable {
+public struct LayoutDocument: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var layoutMode: LayoutMode
     public var gridSettings: GridSettings

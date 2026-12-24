@@ -355,3 +355,53 @@ import Testing
         #expect((await store.load()).gridSettings.columns == 9)
     }
 }
+
+/// Saving what the file already holds used to write both files again, and to replace the
+/// backup with a copy of the current layout, leaving nothing older to fall back on.
+@Test func savingAnUnchangedLayoutTouchesNeitherFile() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func fileNumbers() throws -> [Int?] {
+        try ["layout.json", "layout.lastknowngood.json"].map {
+            try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent($0).path)[.systemFileNumber] as? Int
+        }
+    }
+    let store = LayoutStore(directory: dir)
+    var document = LayoutDocument.empty
+    document.gridSettings.columns = 5
+    try await store.save(document)
+    document.gridSettings.columns = 6
+    document.aliases[StableAppIdentifier(value: "a")] = "A"
+    document.aliases[StableAppIdentifier(value: "b")] = "B"
+    try await store.save(document)
+    let written = try fileNumbers()
+    try await store.save(document)
+    #expect(try fileNumbers() == written)
+
+    // The same in a later session, which knows the file only from reading it.
+    let later = LayoutStore(directory: dir)
+    let loaded = await later.load()
+    #expect(loaded == document)
+    try await later.save(loaded)
+    #expect(try fileNumbers() == written)
+    document.gridSettings.columns = 7
+    try await later.save(document)
+    #expect(await LayoutStore(directory: dir).load() == document)
+}
+
+/// Skipping the check of the old file must not outlive that file.
+@Test func aFileChangedBehindTheStoreIsWrittenAgain() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let primary = dir.appendingPathComponent("layout.json")
+    let store = LayoutStore(directory: dir)
+    var document = LayoutDocument.empty
+    document.gridSettings.columns = 5
+    try await store.save(document)
+    try Data("not json".utf8).write(to: primary)
+    try await store.save(document)
+    #expect(await store.load() == document)
+    try FileManager.default.removeItem(at: primary)
+    try await store.save(document)
+    #expect(await store.load() == document)
+}
