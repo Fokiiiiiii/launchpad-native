@@ -1,0 +1,41 @@
+name: Bench
+# Scratch measurements for claude/launchpad-improve. Not meant to be merged.
+on:
+  push:
+    branches: [claude/launchpad-bench]
+permissions:
+  contents: read
+jobs:
+  refs:
+    runs-on: ubuntu-latest
+    outputs:
+      refs: ${{ steps.r.outputs.refs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: r
+        run: echo "refs=$(jq -Rcn '[inputs|select(length>0)]' bench/refs)" >> "$GITHUB_OUTPUT"
+  bench:
+    needs: refs
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(needs.refs.outputs.refs) }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: bench-tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+      - name: Build
+        run: cd app && NO_INSTALL=1 SCRATCH="$RUNNER_TEMP/build" ./Scripts/build-app.sh release
+      - name: Measure
+        run: OUT="$RUNNER_TEMP/out" APP="$RUNNER_TEMP/build/LaunchpadNative.app" bash bench-tools/bench/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: bench-${{ matrix.ref }}
+          path: ${{ runner.temp }}/out
