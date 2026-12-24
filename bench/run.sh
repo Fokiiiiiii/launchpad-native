@@ -57,12 +57,9 @@ grep -E "warm open|Full scan|search index|restored|Incremental|Catalog ready|===
 ls -la "$HOME/Library/Application Support/com.launchpadnative.app" "$HOME/Library/Caches/com.launchpadnative.app/icons" | head -20
 du -sk "$HOME/Library/Caches/com.launchpadnative.app/icons"
 grep -E "reload|overlay state" "$OUT/log.txt" | tail -4
-echo "@@SAMPLE"; head -c 600 "$OUT/sample.err"; awk '/Thread_/{n++} n==1' "$OUT/sample-launch.txt" | awk '{match($0,/[0-9]+ /); n=substr($0,RSTART,RLENGTH)+0; if(n>=5)print}' | sed -e 's/  (in [^)]*)//' -e 's/  \[0x[^]]*\]//' -e 's/ + [0-9,.]*$//' | cut -c1-210 | head -900
+echo "@@SAMPLE"; ls -la "$OUT/sample-launch.txt"; sed -n '/Call graph/,/Total number/p' "$OUT/sample-launch.txt" | sed -n '1,/DispatchQueue_[0-9]*: com.apple.root/p' | awk '{l=$0; gsub(/[+!:|]/," ",l); split(l,a," "); if(a[1]>=6)print}' | sed -e 's/  (in [^)]*)//' -e 's/  \[0x[^]]*\]//' -e 's/ + [0-9,.]*$//' | cut -c1-230 | head -1200
 echo "@@HEAP"; cat "$OUT/heap.txt" | cut -c1-140 | head -45
 echo "@@VMMAP"; tail -60 "$OUT/vmmap.txt" | cut -c1-140
 echo "@@LEAKS"; grep -E "leaks for|ROOT" "$OUT/leaks.txt" | cut -c1-200 | head -40
-mark "malloc stacks"
-quit_app; sleep 2; open --env MallocStackLogging=lite "$APP"; sleep 9; P=$(pidof_app)
-echo "@@MALLOC"; malloc_history "$P" -callTree -q 2>/dev/null | awk '{match($0,/\([0-9.]+[MK]?\)/)} /M\)|[0-9][0-9][0-9]K\)/' | sed -e 's/  (in [^)]*)//' -e 's/  \[0x[^]]*\]//' | cut -c1-210 | head -500
 for n in open rapid; do [ -f "$OUT/$n.png" ] && { sips -Z 900 -s format jpeg -s formatOptions 45 "$OUT/$n.png" --out "$OUT/$n.jpg" >/dev/null 2>&1; echo "@@IMG $n"; base64 -b 4000 -i "$OUT/$n.jpg" ; echo; echo "@@END"; }; done
 exit 0
