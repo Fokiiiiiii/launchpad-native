@@ -14,7 +14,7 @@ mkdir -p "$HOME/Applications"; cp -R "$APP" "$HOME/Applications/LaunchpadNative.
 log stream --predicate 'subsystem == "com.launchpadnative.app"' --level debug --style compact > "$OUT/log.txt" 2>/dev/null &
 LOGPID=$!
 sleep 2
-front() { lsappinfo info -only name "$(lsappinfo front)" ; }
+front() { lsappinfo info -only name "$(lsappinfo front)" | head -1 | cut -d'"' -f2; }
 pidof_app() { pgrep -f "Applications/LaunchpadNative.app/Contents/MacOS/AppHost" | head -1; }
 mem() { local p; p=$(pidof_app); echo "[$1] $(footprint "$p" 2>/dev/null | grep -E 'Footprint:' | head -1) cpu=$(ps -o time= -p "$p")"; }
 shot() { screencapture -x "$OUT/$1.png" 2>/dev/null || echo "no screenshot $1"; }
@@ -24,6 +24,7 @@ mark() { echo "=== $1" ; echo "=== $1" >> "$OUT/log.txt"; }
 open -a TextEdit; sleep 4; echo "front before: $(front)"
 for run in cold1 warm2 warm3; do
   mark "launch $run"
+  [ "$run" = warm2 ] && { sample AppHost 3 1 -wait -mayDie -file "$OUT/sample-launch.txt" >/dev/null 2>&1 & sleep 1; }
   open "$APP"; sleep 9
   [ "$run" = cold1 ] && { shot "$run-open"; sleep 6; }
   mem "$run open"
@@ -31,7 +32,7 @@ for run in cold1 warm2 warm3; do
 done
 shot open
 mark "toggles"
-for i in 1 2 3 4 5 6; do open "$APP"; sleep 1.5; echo "front after hide $i: $(front)"; [ "$i" = 1 ] && shot hidden; open "$APP"; sleep 1.5; done
+for i in 1 2 3 4 5 6 7 8 9 10; do open "$APP"; sleep 1.5; echo "front after hide $i: $(front)"; [ "$i" = 1 ] && shot hidden; open "$APP"; sleep 1.5; done
 mem "after toggles open"
 mark "rapid"
 open "$APP"; sleep 0.08; open "$APP"; sleep 1.5; shot rapid; echo "front after rapid: $(front)"
@@ -55,4 +56,10 @@ kill $LOGPID
 grep -E "warm open|Full scan|search index|restored|Incremental|Catalog ready|===" "$OUT/log.txt"
 ls -la "$HOME/Library/Application Support/com.launchpadnative.app" "$HOME/Library/Caches/com.launchpadnative.app/icons" | head -20
 du -sk "$HOME/Library/Caches/com.launchpadnative.app/icons"
+grep -E "reload|overlay state" "$OUT/log.txt" | tail -4
+echo "@@SAMPLE"; awk '/Thread_.*main-thread|DispatchQueue_1/{p=1} p&&/^    [0-9]+ Thread_/&&!/DispatchQueue_1/{if(seen)exit} {if(p){seen=1;print}}' "$OUT/sample-launch.txt" | awk '{match($0,/[0-9]+ /); n=substr($0,RSTART,RLENGTH)+0; if(n>=6)print}' | cut -c1-230 | head -700
+echo "@@HEAP"; cat "$OUT/heap.txt" | cut -c1-140 | head -45
+echo "@@VMMAP"; tail -60 "$OUT/vmmap.txt" | cut -c1-140
+echo "@@LEAKS"; cat "$OUT/leaks.txt" | cut -c1-200 | head -20
+for n in cold1-open open hidden rapid; do [ -f "$OUT/$n.png" ] && { sips -Z 900 -s format jpeg -s formatOptions 45 "$OUT/$n.png" --out "$OUT/$n.jpg" >/dev/null 2>&1; echo "@@IMG $n"; base64 -b 4000 -i "$OUT/$n.jpg" ; echo; echo "@@END"; }; done
 exit 0
